@@ -60,6 +60,9 @@ local CONFIG = {
 
     -- Безопасность трейда
     RequirePayment     = false, -- "Требовать оплату в окне трейда" (меняется в GUI)
+    -- В игре есть правило: разница ценности сторон не больше 40% (BottomTitle "Max. 40%").
+    -- Отдать фрукт "за ничего" игра может не дать, поэтому предметы покупателя по умолчанию РАЗРЕШЕНЫ.
+    AllowBuyerItems    = true,  -- false: отменять, если покупатель что-то положил (и оплата не требуется)
     StrictPartnerCheck = true,  -- true: НЕ подтверждать, если не удалось прочитать ник собеседника из окна трейда
     StrictItemCheck    = true,  -- true: НЕ подтверждать, если не удалось убедиться, что в моём окне именно нужный фрукт
 
@@ -75,38 +78,40 @@ local CONFIG = {
     -- Запасные команды инвентаря (пробуются по порядку, если основная не дала фруктов)
     InventoryCommandsFallback = { "getInventoryFruits", "GetFruits" },
 
-    -- Remote трейда. В разных версиях это может быть отдельный RemoteFunction/RemoteEvent
-    -- (например "TradeFunction"/"TradeEvent") или команды через CommF_.
-    -- Если TradeRemote = nil, команды трейда шлются через CommF_ с первым аргументом-командой.
-    TradeRemote       = "TradeFunction",  -- ПРОВЕРЬ. nil => использовать CommF_
-    -- Имена команд (первый аргумент InvokeServer/FireServer). ПРОВЕРЬ.
+    -- Трейд в текущей версии делается через окно PlayerGui.Main.Trade (как руками).
+    -- В Remotes есть TradeFunction / TradeEvent, но их аргументы не подтверждены Remote Spy,
+    -- поэтому по умолчанию remote НЕ используется (UseTradeRemote = false).
+    UseTradeRemote    = false,
+    TradeRemote       = "TradeFunction",
     TradeCommands = {
-        AddFruit = "addItem",   -- (cmd, fruitName)           положить фрукт
-        Remove   = "removeItem",-- (cmd, fruitName)           убрать фрукт
-        Accept   = "accept",    -- (cmd)                      подтвердить свою сторону
-        Confirm  = nil,         -- (cmd)  второй шаг подтверждения, если в игре он есть; nil = нет
-        Cancel   = "cancel",    -- (cmd)                      отменить/выйти из трейда
-        Request  = nil,         -- (cmd, player) запрос трейда, если трейд не открывается сам при посадке; nil = не слать
+        AddFruit = "addItem",
+        Accept   = "accept",
+        Cancel   = "cancel",
     },
-    -- Запасной вариант: если remote не отработал, жать кнопки в окне трейда (через firesignal/getconnections)
-    UseGuiButtonsFallback = true,
 
     ------------------------------------------------------------
-    -- Окно трейда в PlayerGui (ПРОВЕРЬ через Dex)
+    -- Окно трейда (сверено по диагностике, декабрь 2026)
+    --   PlayerGui.Main.Trade
+    --     Container.1 / Container.2      — стороны; у каждой TextLabel с ником и Frame с предметами
+    --       Frame.<id> (ImageButton)     — предмет; Title.TextLabel = имя фрукта ("Tiger")
+    --       Frame.AddButton              — "+" открывает список своих фруктов
+    --     Container.FrameAdd.Frame.<id>  — список своих фруктов для добавления
+    --     Info.Accept / Info.Cancel      — кнопки; Info.Ready1/Ready2 — статусы готовности
+    --     BottomTitle                    — "Value difference: X% (Max. 40%)"
     ------------------------------------------------------------
     TradeGui = {
-        -- Имена фреймов окна трейда (ищем любой видимый GuiObject с таким именем в PlayerGui)
-        WindowNames    = { "Trade", "TradeFrame", "TradeWindow", "Trading" },
-        -- Контейнеры "моя сторона" / "его сторона" внутри окна
-        MySideNames    = { "Me", "MyOffer", "YourOffer", "Left", "Player1", "LocalOffer" },
-        TheirSideNames = { "Them", "TheirOffer", "Other", "Right", "Player2", "OtherOffer" },
-        -- Где написан ник собеседника (TextLabel)
-        PartnerLabelNames = { "OtherName", "PartnerName", "TheirName", "Opponent", "Title", "PlayerName" },
-        -- Кнопки (для запасного варианта)
-        AcceptButtonNames = { "Accept", "AcceptButton", "Confirm", "Ready" },
-        CancelButtonNames = { "Cancel", "CancelButton", "Decline", "Close", "Leave" },
-        -- Текст, который означает пустой слот/деньги = 0
-        EmptyTexts = { "", "0", "$0", "0$", "empty", "Empty" },
+        WindowPath   = { "Main", "Trade" },
+        Container    = "Container",
+        ItemsFrame   = "Frame",
+        AddButton    = "AddButton",
+        Picker       = "FrameAdd",
+        SkipItems    = { Template = true, EmptyTemplate = true, AddButton = true, Back = true },
+        Info         = "Info",
+        Accept       = "Accept",
+        Cancel       = "Cancel",
+        ReadyLabels  = { "Ready1", "Ready2" },
+        NotReadyText = "not ready",
+        BottomTitle  = "BottomTitle",
     },
 
     ------------------------------------------------------------
@@ -458,17 +463,54 @@ local function getFruitInventory()
         log("Сервер: " .. table.concat(diag, "; "), CONFIG.Colors.Warn)
     end
 
-    -- Способ 1.5: читаем открытое/закрытое окно Items в PlayerGui (карточки с подписью "Blox Fruit")
+    -- Способ 1.5: список "добавить в трейд" (PlayerGui.Main.Trade.Container.FrameAdd).
+    -- Это ровно те фрукты, которые можно положить в трейд. Заполняется, когда трейд хоть раз открывался.
+    if next(fruits) == nil then
+        local node = LocalPlayer:FindFirstChild("PlayerGui")
+        for _, part in ipairs(CONFIG.TradeGui.WindowPath) do node = node and node:FindFirstChild(part) end
+        node = node and node:FindFirstChild(CONFIG.TradeGui.Container)
+        node = node and node:FindFirstChild(CONFIG.TradeGui.Picker)
+        node = node and node:FindFirstChild(CONFIG.TradeGui.ItemsFrame)
+        if node then
+            for _, c in ipairs(node:GetChildren()) do
+                if c:IsA("GuiButton") and not CONFIG.TradeGui.SkipItems[c.Name] and c.Visible then
+                    local title = c:FindFirstChild("Title")
+                    local tl = title and title:FindFirstChildOfClass("TextLabel")
+                    if tl and tl.Text ~= "" then
+                        local internal = tl.Text .. "-" .. tl.Text
+                        fruits[internal] = (fruits[internal] or 0) + 1
+                    end
+                end
+            end
+            if next(fruits) ~= nil then
+                log("Фрукты взяты из списка трейда", CONFIG.Colors.SubText)
+            end
+        end
+    end
+
+    -- Способ 1.6: окно Items (только карточки внутри окна с заголовком "Items")
     if next(fruits) == nil then
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local function insideItemsWindow(obj)
+            local cur = obj.Parent
+            local depth = 0
+            while cur and not cur:IsA("ScreenGui") and depth < 12 do
+                for _, ch in ipairs(cur:GetChildren()) do
+                    local t = ch:IsA("TextLabel") and ch or ch:FindFirstChildOfClass("TextLabel")
+                    if t and t.Text == "Items" then return true end
+                end
+                cur = cur.Parent
+                depth += 1
+            end
+            return false
+        end
         if pg then
             for _, d in ipairs(pg:GetDescendants()) do
-                if d:IsA("TextLabel") and d.Text == "Blox Fruit" and d.Parent then
+                if d:IsA("TextLabel") and d.Text == "Blox Fruit" and d.Parent and insideItemsWindow(d) then
                     for _, sib in ipairs(d.Parent:GetDescendants()) do
                         if sib ~= d and sib:IsA("TextLabel") and sib.Text ~= "" and sib.Text ~= "Blox Fruit"
-                            and not sib.Text:match("^x?%d+$") then
+                            and sib.Text ~= "Permanent" and not sib.Text:match("^x?%d+$") and not sib.Text:match("^%$") then
                             local display = sib.Text
-                            -- внутреннее имя в Blox Fruits обычно "Имя-Имя"
                             local internal = display:find("-", 1, true) and display or (display .. "-" .. display)
                             fruits[internal] = (fruits[internal] or 0) + 1
                             break
@@ -477,7 +519,7 @@ local function getFruitInventory()
                 end
             end
             if next(fruits) ~= nil then
-                log("Фрукты прочитаны из окна Items (имена угаданы как Имя-Имя)", CONFIG.Colors.Warn)
+                log("Фрукты прочитаны из окна Items (проверь список)", CONFIG.Colors.Warn)
             end
         end
     end
@@ -913,20 +955,8 @@ local function sitOnSeat(seat, myRunId)
 end
 
 ----------------------------------------------------------------
--- 12. ОКНО ТРЕЙДА (чтение GUI)
+-- 12. ОКНО ТРЕЙДА (PlayerGui.Main.Trade)
 ----------------------------------------------------------------
-local function findChildByNames(root, names, className)
-    if not root then return nil end
-    for _, d in ipairs(root:GetDescendants()) do
-        for _, n in ipairs(names) do
-            if d.Name == n and (not className or d:IsA(className)) then
-                return d
-            end
-        end
-    end
-    return nil
-end
-
 local function isGuiVisible(obj)
     local cur = obj
     while cur and cur:IsA("GuiObject") do
@@ -937,19 +967,23 @@ local function isGuiVisible(obj)
     return true
 end
 
--- Ищет открытое окно трейда в PlayerGui
+-- "Tiger-Tiger" -> "Tiger" (так фрукт подписан в окне трейда)
+local function fruitDisplayName(fruit)
+    fruit = tostring(fruit or "")
+    return fruit:match("^(.-)%-") or fruit
+end
+
+local function sameName(a, b)
+    return tostring(a or ""):lower() == tostring(b or ""):lower()
+end
+
+-- Открытое окно трейда или nil
 local function getTradeWindow()
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    if not pg then return nil end
-    for _, d in ipairs(pg:GetDescendants()) do
-        if d:IsA("GuiObject") then
-            for _, n in ipairs(CONFIG.TradeGui.WindowNames) do
-                if d.Name == n and isGuiVisible(d) then
-                    return d
-                end
-            end
-        end
+    local node = LocalPlayer:FindFirstChild("PlayerGui")
+    for _, part in ipairs(CONFIG.TradeGui.WindowPath) do
+        node = node and node:FindFirstChild(part)
     end
+    if node and node:IsA("GuiObject") and isGuiVisible(node) then return node end
     return nil
 end
 
@@ -957,176 +991,221 @@ local function isTradeOpen()
     return getTradeWindow() ~= nil
 end
 
--- Собирает непустые тексты из контейнера
-local function collectTexts(container)
-    local texts = {}
-    if not container then return texts end
-    for _, d in ipairs(container:GetDescendants()) do
-        if (d:IsA("TextLabel") or d:IsA("TextButton")) and isGuiVisible(d) then
-            local t = tostring(d.Text or "")
-            local isEmpty = false
-            for _, e in ipairs(CONFIG.TradeGui.EmptyTexts) do
-                if t == e then isEmpty = true break end
-            end
-            if not isEmpty then table.insert(texts, t) end
-        end
-        -- Предмет может быть картинкой без подписи: учитываем видимые ImageLabel с Image
-        if d:IsA("ImageLabel") and d.Image ~= "" and isGuiVisible(d) and d.Name:lower():find("item") then
-            table.insert(texts, "<img:" .. d.Name .. ">")
-        end
-    end
-    return texts
-end
-
--- Пытается прочитать ник собеседника из окна трейда
-local function readTradePartnerName(win)
-    -- 1) по явному лейблу
-    local lbl = findChildByNames(win, CONFIG.TradeGui.PartnerLabelNames)
-    local candidates = {}
-    if lbl and (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then
-        table.insert(candidates, lbl.Text)
-    end
-    -- 2) любые тексты окна, в которых встречается имя игрока с сервера
-    for _, d in ipairs(win:GetDescendants()) do
-        if d:IsA("TextLabel") and isGuiVisible(d) then
-            table.insert(candidates, d.Text)
-        end
-    end
-    -- Возвращаем всех игроков (кроме себя), чьё Name/DisplayName встречается в текстах
-    local found = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer then
-            for _, txt in ipairs(candidates) do
-                local tl = tostring(txt):lower()
-                if tl:find(p.Name:lower(), 1, true) or (#p.DisplayName >= 3 and tl:find(p.DisplayName:lower(), 1, true)) then
-                    found[p] = true
-                    break
+-- Возвращает mySide, theirSide, theirName
+local function getTradeSides(win)
+    local cont = win and win:FindFirstChild(CONFIG.TradeGui.Container)
+    if not cont then return nil, nil, nil end
+    local mySide, theirSide, theirName
+    for _, side in ipairs(cont:GetChildren()) do
+        if side:IsA("Frame") and side.Name ~= CONFIG.TradeGui.Picker then
+            local lbl = side:FindFirstChildOfClass("TextLabel")
+            if lbl and side:FindFirstChild(CONFIG.TradeGui.ItemsFrame) then
+                if sameName(lbl.Text, LocalPlayer.Name) or sameName(lbl.Text, LocalPlayer.DisplayName) then
+                    mySide = side
+                else
+                    theirSide = side
+                    theirName = lbl.Text
                 end
             end
         end
     end
-    local list = {}
-    for p in pairs(found) do table.insert(list, p) end
-    return list
+    return mySide, theirSide, theirName
+end
+
+-- Имена предметов на стороне (только видимые карточки)
+local function readSideItems(side)
+    local items = {}
+    local frame = side and side:FindFirstChild(CONFIG.TradeGui.ItemsFrame)
+    if not frame then return items end
+    for _, c in ipairs(frame:GetChildren()) do
+        if c:IsA("GuiButton") and not CONFIG.TradeGui.SkipItems[c.Name] and c.Visible then
+            local title = c:FindFirstChild("Title")
+            local tl = title and title:FindFirstChildOfClass("TextLabel")
+            table.insert(items, tl and tl.Text or ("<" .. c.Name .. ">"))
+        end
+    end
+    return items
+end
+
+local function getInfoChild(win, name)
+    local info = win and win:FindFirstChild(CONFIG.TradeGui.Info)
+    return info and info:FindFirstChild(name)
 end
 
 --[[
     readTradeState() -> {
-        open        = bool,
-        partners    = {Player,...}   -- кто упомянут в окне (в норме ровно один)
-        myTexts     = {string,...}   -- тексты моей стороны
-        theirTexts  = {string,...}   -- тексты стороны покупателя
-        mySideFound, theirSideFound = bool
+        open, partnerName, partners = {Player},
+        myTexts, theirTexts (имена предметов), mySideFound, theirSideFound,
+        readyCount (сколько сторон "готово"), bottom (текст BottomTitle)
     }
 ]]
 local function readTradeState()
-    local st = { open = false, partners = {}, myTexts = {}, theirTexts = {}, mySideFound = false, theirSideFound = false }
+    local st = { open = false, partners = {}, myTexts = {}, theirTexts = {}, mySideFound = false, theirSideFound = false, readyCount = 0, bottom = "" }
     local win = getTradeWindow()
     if not win then return st end
     st.open = true
-    st.partners = readTradePartnerName(win)
-    local mySide = findChildByNames(win, CONFIG.TradeGui.MySideNames)
-    local theirSide = findChildByNames(win, CONFIG.TradeGui.TheirSideNames)
+    local mySide, theirSide, theirName = getTradeSides(win)
     st.mySideFound = mySide ~= nil
     st.theirSideFound = theirSide ~= nil
-    st.myTexts = collectTexts(mySide)
-    st.theirTexts = collectTexts(theirSide)
+    st.partnerName = theirName
+    if theirName then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and (sameName(p.Name, theirName) or sameName(p.DisplayName, theirName)) then
+                table.insert(st.partners, p)
+            end
+        end
+    end
+    st.myTexts = readSideItems(mySide)
+    st.theirTexts = readSideItems(theirSide)
+    for _, n in ipairs(CONFIG.TradeGui.ReadyLabels) do
+        local l = getInfoChild(win, n)
+        if l and l:IsA("TextLabel") and not l.Text:lower():find(CONFIG.TradeGui.NotReadyText, 1, true) and l.Text ~= "" then
+            st.readyCount += 1
+        end
+    end
+    local bt = win:FindFirstChild(CONFIG.TradeGui.BottomTitle)
+    st.bottom = bt and bt.Text or ""
     return st
 end
 
--- Нажать кнопку в окне трейда (запасной вариант)
-local function clickTradeButton(names)
-    local win = getTradeWindow()
-    local btn = win and findChildByNames(win, names, "GuiButton")
+-- Нажатие на кнопку GUI: firesignal → getconnections → VirtualInputManager (реальный клик)
+local function clickGuiButton(btn)
     if not btn then return false end
-    local clicked = false
+    local fired = false
+    local signals = { "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }
     if type(firesignal) == "function" then
-        clicked = pcall(firesignal, btn.MouseButton1Click) or clicked
-        pcall(firesignal, btn.Activated)
+        for _, sig in ipairs(signals) do
+            local ok = pcall(function() firesignal(btn[sig]) end)
+            if ok and sig == "MouseButton1Click" then fired = true end
+        end
     end
-    if not clicked and type(getconnections) == "function" then
+    if not fired and type(getconnections) == "function" then
         pcall(function()
-            for _, c in ipairs(getconnections(btn.MouseButton1Click)) do
-                c:Fire()
-                clicked = true
-            end
-            for _, c in ipairs(getconnections(btn.Activated)) do
-                c:Fire()
-                clicked = true
+            for _, sig in ipairs(signals) do
+                for _, c in ipairs(getconnections(btn[sig])) do
+                    pcall(function() c:Fire() end)
+                    fired = true
+                end
             end
         end)
     end
-    return clicked
+    if not fired then
+        pcall(function()
+            local vim = game:GetService("VirtualInputManager")
+            local inset = game:GetService("GuiService"):GetGuiInset()
+            local pos = btn.AbsolutePosition + btn.AbsoluteSize / 2 + inset
+            vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.wait(0.05)
+            vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+            fired = true
+        end)
+    end
+    return fired
 end
 
 ----------------------------------------------------------------
--- 13. TradeAPI — ОДНО МЕСТО ДЛЯ ВСЕХ ВЫЗОВОВ ТРЕЙДА
+-- 13. TradeAPI — ОДНО МЕСТО ДЛЯ ВСЕХ ДЕЙСТВИЙ В ТРЕЙДЕ
 ----------------------------------------------------------------
 local TradeAPI = {}
 
-local function tradeRemote()
-    if CONFIG.TradeRemote then
-        local r = getRemote(CONFIG.TradeRemote)
-        if r then return r end
-    end
-    return getRemote(CONFIG.CommRemote)
-end
-
-local function tradeCall(cmd, ...)
-    if not cmd then return false, "команда не задана" end
-    local ok, res = callRemote(tradeRemote(), cmd, ...)
-    if not ok then
-        log("Trade remote '" .. tostring(cmd) .. "' ошибка: " .. tostring(res), CONFIG.Colors.Warn)
-    end
-    return ok, res
+local function tradeRemoteCall(cmd, ...)
+    if not CONFIG.UseTradeRemote or not cmd then return false end
+    local ok, res = callRemote(getRemote(CONFIG.TradeRemote), cmd, ...)
+    if not ok then log("Trade remote '" .. tostring(cmd) .. "': " .. tostring(res), CONFIG.Colors.Warn) end
+    return ok
 end
 
 function TradeAPI.request(player)
-    if not CONFIG.TradeCommands.Request then return false end
-    return tradeCall(CONFIG.TradeCommands.Request, player)
+    return false -- в Blox Fruits трейд открывается сам, когда двое сели за стол
+end
+
+-- Список фруктов в окне добавления (имена)
+function TradeAPI.pickerNames()
+    local win = getTradeWindow()
+    local cont = win and win:FindFirstChild(CONFIG.TradeGui.Container)
+    local picker = cont and cont:FindFirstChild(CONFIG.TradeGui.Picker)
+    local frame = picker and picker:FindFirstChild(CONFIG.TradeGui.ItemsFrame)
+    local names, buttons = {}, {}
+    if frame then
+        for _, c in ipairs(frame:GetChildren()) do
+            if c:IsA("GuiButton") and not CONFIG.TradeGui.SkipItems[c.Name] and c.Visible then
+                local title = c:FindFirstChild("Title")
+                local tl = title and title:FindFirstChildOfClass("TextLabel")
+                if tl then
+                    table.insert(names, tl.Text)
+                    buttons[tl.Text:lower()] = c
+                end
+            end
+        end
+    end
+    return names, buttons, picker
 end
 
 function TradeAPI.addFruit(fruitName)
-    return tradeCall(CONFIG.TradeCommands.AddFruit, fruitName)
-end
+    local display = fruitDisplayName(fruitName)
+    if tradeRemoteCall(CONFIG.TradeCommands.AddFruit, fruitName) then return true end
 
-function TradeAPI.removeFruit(fruitName)
-    return tradeCall(CONFIG.TradeCommands.Remove, fruitName)
+    local win = getTradeWindow()
+    local mySide = win and select(1, getTradeSides(win))
+    local addBtn = mySide and mySide:FindFirstChild(CONFIG.TradeGui.ItemsFrame)
+    addBtn = addBtn and addBtn:FindFirstChild(CONFIG.TradeGui.AddButton)
+    if not addBtn then
+        log("Кнопка '+' в моей стороне трейда не найдена", CONFIG.Colors.Bad)
+        return false
+    end
+
+    -- открываем список своих фруктов
+    clickGuiButton(addBtn)
+    local t0 = os.clock()
+    local btn, names
+    repeat
+        task.wait(0.2)
+        local _, buttons, picker = TradeAPI.pickerNames()
+        names = select(1, TradeAPI.pickerNames())
+        btn = buttons[display:lower()]
+        if not btn and picker and not picker.Visible and os.clock() - t0 > 1 then
+            clickGuiButton(addBtn) -- повторный клик, если список не открылся
+        end
+    until btn or os.clock() - t0 > 4
+
+    if not btn then
+        log("В списке трейда нет '" .. display .. "'. Доступно: " .. table.concat(names or {}, ", "), CONFIG.Colors.Bad)
+        return false
+    end
+    clickGuiButton(btn)
+    return true
 end
 
 function TradeAPI.accept()
-    local ok = tradeCall(CONFIG.TradeCommands.Accept)
-    if CONFIG.UseGuiButtonsFallback then
-        clickTradeButton(CONFIG.TradeGui.AcceptButtonNames)
-    end
-    if CONFIG.TradeCommands.Confirm then
-        task.wait(0.3)
-        tradeCall(CONFIG.TradeCommands.Confirm)
-    end
-    return ok
+    tradeRemoteCall(CONFIG.TradeCommands.Accept)
+    return clickGuiButton(getInfoChild(getTradeWindow(), CONFIG.TradeGui.Accept))
 end
 
 function TradeAPI.cancel()
-    local ok = tradeCall(CONFIG.TradeCommands.Cancel)
-    if CONFIG.UseGuiButtonsFallback and isTradeOpen() then
-        clickTradeButton(CONFIG.TradeGui.CancelButtonNames)
+    tradeRemoteCall(CONFIG.TradeCommands.Cancel)
+    local win = getTradeWindow()
+    if win then
+        return clickGuiButton(getInfoChild(win, CONFIG.TradeGui.Cancel))
     end
-    return ok
+    return true
 end
 
 ----------------------------------------------------------------
 -- 14. ПРОВЕРКИ БЕЗОПАСНОСТИ ТРЕЙДА
 ----------------------------------------------------------------
--- Совпадает ли собеседник с покупателем? Возвращает "ok" | "mismatch" | "unknown"
+-- Совпадает ли собеседник с покупателем? "ok" | "mismatch" | "unknown"
 local function verifyPartner(st)
-    if #st.partners == 0 then return "unknown" end
-    if #st.partners > 1 then
-        -- несколько ников в окне: ок, только если среди них покупатель и больше никто, кроме него
+    if not st.partnerName or st.partnerName == "" then return "unknown" end
+    local b = Runtime.buyer
+    if b and (sameName(st.partnerName, b.Name) or sameName(st.partnerName, b.DisplayName)) then
+        -- DisplayName может совпасть у разных игроков: если на сервере есть другой игрок с таким же
+        -- Username/DisplayName — считаем это несовпадением
         for _, p in ipairs(st.partners) do
-            if p ~= Runtime.buyer then return "mismatch" end
+            if p ~= b then return "mismatch" end
         end
+        return "ok"
     end
-    return (st.partners[1] == Runtime.buyer) and "ok" or "mismatch"
+    return "mismatch"
 end
 
 -- Кто сидит на другом сиденье нашего стола
@@ -1135,42 +1214,36 @@ local function getTablePartnerBySeat()
     if not t then return nil end
     for _, s in ipairs(t.seats) do
         if s ~= Runtime.mySeat and s.Occupant then
-            local ch = s.Occupant.Parent
-            return Players:GetPlayerFromCharacter(ch)
+            return Players:GetPlayerFromCharacter(s.Occupant.Parent)
         end
     end
     return nil
 end
 
--- Есть ли наш фрукт в моей стороне окна
+-- В моей стороне ровно наш фрукт?
 local function myOfferHasFruit(st)
-    local fruit = Runtime.fruit:lower()
-    local short = fruit:match("^(%a+)%-") or fruit -- "Flame-Flame" -> "flame"
+    local display = fruitDisplayName(Runtime.fruit)
     for _, t in ipairs(st.myTexts) do
-        local tl = t:lower()
-        if tl:find(fruit, 1, true) or tl:find(short, 1, true) then return true end
+        if sameName(t, display) then return true end
     end
     return false
 end
 
--- Есть ли "лишнее" в моей стороне (другие фрукты/предметы)
+-- Есть ли в моей стороне что-то кроме одного нашего фрукта
 local function myOfferHasExtra(st)
-    local fruit = Runtime.fruit:lower()
-    local short = fruit:match("^(%a+)%-") or fruit
-    local inv = getFruitInventory()
-    for name in pairs(inv) do
-        local n = name:lower()
-        local s = n:match("^(%a+)%-") or n
-        if n ~= fruit and s ~= short then
-            for _, t in ipairs(st.myTexts) do
-                if t:lower():find(n, 1, true) then return true, name end
-            end
+    local display = fruitDisplayName(Runtime.fruit)
+    local mine = 0
+    for _, t in ipairs(st.myTexts) do
+        if sameName(t, display) then
+            mine += 1
+            if mine > 1 then return true, t .. " (второй экземпляр)" end
+        else
+            return true, t
         end
     end
     return false
 end
 
--- Положил ли покупатель что-то в окно
 local function theirOfferNonEmpty(st)
     return #st.theirTexts > 0
 end
@@ -1297,10 +1370,9 @@ end
 -- TRADING: открыть трейд, положить фрукт, проверить, подтвердить
 Handlers[State.TRADING] = function(myRunId)
     local tradeStart = os.clock()
+    -- Количество по инвентарю (может быть 0, если инвентарь не читается: тогда наличие
+    -- проверяется по списку фруктов в самом окне трейда)
     Runtime.fruitCountBefore = getFruitCount(Runtime.fruit)
-    if Runtime.fruitCountBefore <= 0 then
-        error(FatalError("Фрукта " .. Runtime.fruit .. " больше нет в инвентаре"), 0)
-    end
 
     local function abort(reason, nextState)
         log(reason, CONFIG.Colors.Bad)
@@ -1379,9 +1451,14 @@ Handlers[State.TRADING] = function(myRunId)
     else
         st = readTradeState()
         if theirOfferNonEmpty(st) then
-            return abort("Покупатель положил что-то в окно (" .. table.concat(st.theirTexts, ", ") .. "), оплата не требуется — отмена", State.WAIT_BUYER)
+            if CONFIG.AllowBuyerItems then
+                log("Покупатель положил: " .. table.concat(st.theirTexts, ", "), CONFIG.Colors.SubText)
+            else
+                return abort("Покупатель положил что-то в окно (" .. table.concat(st.theirTexts, ", ") .. "), это запрещено — отмена", State.WAIT_BUYER)
+            end
         end
     end
+    if st.bottom ~= "" then log("Игра: " .. st.bottom, CONFIG.Colors.SubText) end
 
     -- 5) Финальная проверка перед подтверждением
     st = readTradeState()
@@ -1399,6 +1476,7 @@ Handlers[State.TRADING] = function(myRunId)
     setStatus("Подтверждаю трейд", CONFIG.Colors.Accent)
     TradeAPI.accept()
     log("Моя сторона подтверждена, жду покупателя")
+    local bothReadySeen = false
 
     -- 6) Ждём завершения, продолжая проверять окно
     local result = waitUntil(function()
@@ -1409,12 +1487,18 @@ Handlers[State.TRADING] = function(myRunId)
         local v = verifyPartner(cur)
         if v == "mismatch" then return "mismatch" end
         if not buyerStillSeated() then return "left" end
+        if cur.readyCount >= 2 then bothReadySeen = true end
         if table.concat(cur.theirTexts, "|") ~= snapshotTheir then
             -- покупатель поменял содержимое после моего подтверждения
-            if not Runtime.requirePayment or #cur.theirTexts < #st.theirTexts then
+            if Runtime.requirePayment and #cur.theirTexts < #st.theirTexts then
+                return "changed"
+            end
+            if not CONFIG.AllowBuyerItems and not Runtime.requirePayment and #cur.theirTexts > 0 then
                 return "changed"
             end
         end
+        local extraNow = myOfferHasExtra(cur)
+        if extraNow then return "my_changed" end
         if CONFIG.StrictItemCheck and not myOfferHasFruit(cur) then return "fruit_gone" end
         return nil
     end, math.max(5, CONFIG.TradeTimeout - (os.clock() - tradeStart)), myRunId)
@@ -1422,15 +1506,21 @@ Handlers[State.TRADING] = function(myRunId)
     if result == "mismatch" then return abort("Собеседник сменился — отмена") end
     if result == "left" then return abort("Покупатель ушёл со стола — отмена", State.WAIT_BUYER) end
     if result == "changed" then return abort("Покупатель изменил своё окно после подтверждения — отмена", State.WAIT_BUYER) end
+    if result == "my_changed" then return abort("В моём окне появился лишний предмет — отмена", State.ERROR) end
     if result == "fruit_gone" then return abort("Фрукт пропал из окна — отмена", State.ERROR) end
     if result ~= "closed" then return abort("Таймаут трейда — отмена", State.WAIT_BUYER) end
 
     -- 7) Окно закрылось: проверяем, что фрукт действительно ушёл
     local gone = waitUntil(function()
-        return getFruitCount(Runtime.fruit) < Runtime.fruitCountBefore
+        return Runtime.fruitCountBefore > 0 and getFruitCount(Runtime.fruit) < Runtime.fruitCountBefore
     end, 6, myRunId, 1)
     if not gone then
-        log("Окно закрылось, но фрукт остался в инвентаре (трейд отменён покупателем?)", CONFIG.Colors.Warn)
+        if bothReadySeen then
+            -- инвентарь из GUI мог не обновиться; обе стороны были готовы — считаем выданным
+            log("Обе стороны были готовы, окно закрылось — считаю трейд завершённым", CONFIG.Colors.Warn)
+            return State.DONE
+        end
+        log("Окно закрылось, но фрукт остался (трейд отменён покупателем?)", CONFIG.Colors.Warn)
         return State.WAIT_BUYER
     end
     return State.DONE
@@ -1518,13 +1608,18 @@ local function startWork()
     end
 
     -- a. Проверки
+    local typed = UI.SelectedLabel and UI.SelectedLabel.Text or ""
+    typed = typed:gsub("^%s+", ""):gsub("%s+$", "")
+    if typed ~= "" then
+        -- "Tiger" -> "Tiger-Tiger"
+        selectedFruit = typed:find("-", 1, true) and typed or (typed:sub(1, 1):upper() .. typed:sub(2) .. "-" .. typed:sub(1, 1):upper() .. typed:sub(2))
+    end
     if not selectedFruit then
-        setStatus("Выберите фрукт из списка", CONFIG.Colors.Bad)
+        setStatus("Выберите фрукт из списка или впишите название", CONFIG.Colors.Bad)
         return
     end
     if getFruitCount(selectedFruit) <= 0 then
-        setStatus("Фрукта " .. selectedFruit .. " нет в инвентаре. Обновите список", CONFIG.Colors.Bad)
-        return
+        log("Фрукт " .. selectedFruit .. " не найден в прочитанном инвентаре, наличие проверю в окне трейда", CONFIG.Colors.Warn)
     end
     local buyer, err = findPlayerByName(UI.BuyerBox and UI.BuyerBox.Text or "")
     if not buyer then
@@ -1649,6 +1744,21 @@ local function runDiagnostics()
             table.insert(out, "всего элементов: " .. n)
         elseif not ok then
             table.insert(out, tostring(inv))
+        end
+    end
+    table.insert(out, "--- метки 'Blox Fruit' в PlayerGui:")
+    local pgd = LocalPlayer:FindFirstChild("PlayerGui")
+    local cntBF = 0
+    if pgd then
+        for _, d in ipairs(pgd:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text == "Blox Fruit" and cntBF < 25 then
+                cntBF += 1
+                local texts = {}
+                for _, sib in ipairs(d.Parent:GetDescendants()) do
+                    if sib:IsA("TextLabel") and sib ~= d and sib.Text ~= "" then table.insert(texts, sib.Text) end
+                end
+                table.insert(out, "  " .. d:GetFullName() .. " [" .. table.concat(texts, "|") .. "]" .. (isGuiVisible(d) and "" or " hidden"))
+            end
         end
     end
     local parsed = getFruitInventory()
@@ -1867,10 +1977,10 @@ local function rebuildFruitList()
                 if other:IsA("TextButton") then other.BackgroundColor3 = CONFIG.Colors.Input end
             end
             btn.BackgroundColor3 = CONFIG.Colors.Selected
-            UI.SelectedLabel.Text = "Выбран: " .. name
+            UI.SelectedLabel.Text = fruitDisplayName(name)
         end)
     end
-    UI.SelectedLabel.Text = "Выбран: " .. (selectedFruit or "—")
+    UI.SelectedLabel.Text = selectedFruit and fruitDisplayName(selectedFruit) or ""
     log("Инвентарь обновлён: " .. #names .. " фрукт(ов)")
 end
 
@@ -1966,9 +2076,8 @@ local function buildGui()
     make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3) }, fruitList)
     UI.FruitList = fruitList
 
-    UI.SelectedLabel = makeLabel("Выбран: —", content, 3)
-    UI.SelectedLabel.TextColor3 = C.Text
-    UI.SelectedLabel.Font = Enum.Font.Gotham
+    -- Выбранный фрукт: заполняется кликом по списку или вписывается вручную (например "Tiger")
+    UI.SelectedLabel = makeBox("Фрукт: выбери в списке или впиши (напр. Tiger)", content, 3)
 
     local toolsRow = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 }, content)
     local refreshBtn = makeButton("Обновить инвентарь", toolsRow, C.Panel, 0, UDim2.new(0.6, -3, 1, 0))
