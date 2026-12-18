@@ -27,6 +27,9 @@ DEFAULT_SETTINGS = {
     "playerok_user_agent": "",
     "playerok_proxy": "",
     "playerok_mark_sent": "1",
+    "funpay_enabled": "0",
+    "funpay_golden_key": "",
+    "funpay_user_agent": "",
     "check_nick_roblox": "1",
     "agent_offline_after": "60",
     "msg_greeting": (

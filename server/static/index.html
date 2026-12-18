@@ -6,167 +6,276 @@
 <title>Автовыдача · панель</title>
 <style>
   :root {
-    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a;
-    --text: #e6e8ee; --sub: #8b93a5; --accent: #5b8cff; --good: #3ecf8e; --warn: #f5b84a; --bad: #ef5b5b;
+    --bg: #0c0e12; --side: #101318; --panel: #151920; --panel2: #1b2029; --hover: #212734; --line: #252b36;
+    --text: #e8eaf0; --sub: #8a93a6; --faint: #5d6577;
+    --accent: #6d8cff; --accent-soft: rgba(109,140,255,.14);
+    --good: #3fcf8e; --good-soft: rgba(63,207,142,.13);
+    --warn: #f2b54a; --warn-soft: rgba(242,181,74,.13);
+    --bad: #f0616d; --bad-soft: rgba(240,97,109,.13);
+    --r: 10px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
-  nav { display: flex; gap: 4px; }
-  nav button { background: none; border: 0; color: var(--sub); padding: 7px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
-  nav button.on { background: var(--panel2); color: var(--text); }
-  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sub); display: inline-block; }
-  .dot.ok { background: var(--good); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
-  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .layout { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+  aside { background: var(--side); border-right: 1px solid var(--line); padding: 18px 12px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 4px; }
+  .brand { font-weight: 700; font-size: 15px; padding: 2px 10px 16px; display: flex; align-items: center; gap: 8px; }
+  .brand i { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), #9b6dff); display: inline-block; }
+  aside button.nav { all: unset; cursor: pointer; padding: 8px 10px; border-radius: 7px; color: var(--sub); display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  aside button.nav:hover { background: var(--panel); color: var(--text); }
+  aside button.nav.on { background: var(--accent-soft); color: var(--text); }
+  aside button.nav .count { margin-left: auto; background: var(--bad); color: #fff; font-size: 11px; border-radius: 9px; padding: 0 6px; min-width: 18px; text-align: center; }
+  aside .platforms { margin-top: auto; border-top: 1px solid var(--line); padding: 12px 10px 0; display: grid; gap: 6px; font-size: 12px; color: var(--sub); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; flex: none; }
+  .dot.ok { background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); } .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+  main { padding: 26px 30px 60px; max-width: 1280px; width: 100%; }
+  .head { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .head h1 { font-size: 21px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  .head .sp { flex: 1; }
   section { display: none; } section.on { display: block; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  .card h2 { font-size: 14px; margin: 0 0 12px; font-weight: 650; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; margin-bottom: 18px; }
+  .card h2 { font-size: 14px; margin: 0 0 14px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+  .card h2 .muted { font-weight: 400; }
   .muted { color: var(--sub); font-size: 13px; }
+  .faint { color: var(--faint); font-size: 12px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; }
+  .kpi .v { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--sub); font-size: 12px; }
+  .kpi.alert { border-color: rgba(240,97,109,.5); background: linear-gradient(0deg, var(--bad-soft), var(--bad-soft)), var(--panel); }
+  .grid2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 18px; }
+  .grid2e { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 1000px) { .grid2, .grid2e, .kpis { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; } aside .platforms { display: none; } .grid2, .grid2e, .kpis { grid-template-columns: 1fr; } main { padding: 18px; } }
   table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--sub); font-weight: 500; font-size: 12px; }
+  th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--faint); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tbody tr:hover td { background: rgba(255,255,255,.015); }
   tr:last-child td { border-bottom: 0; }
-  input, textarea, select { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 7px 9px; font: inherit; }
-  textarea { width: 100%; min-height: 90px; resize: vertical; }
-  button.b { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 11px; cursor: pointer; font: inherit; font-size: 13px; }
-  button.b:hover { border-color: var(--accent); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  td.num { font-variant-numeric: tabular-nums; color: var(--sub); white-space: nowrap; }
+  input, textarea, select { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 7px; padding: 8px 10px; font: inherit; outline: none; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { width: 100%; min-height: 110px; resize: vertical; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+  .btn { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 7px; padding: 7px 12px; cursor: pointer; font: inherit; font-size: 13px; white-space: nowrap; }
+  .btn:hover { border-color: var(--accent); background: var(--hover); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.ghost { background: none; border-color: transparent; color: var(--sub); }
+  .btn.ghost:hover { color: var(--text); background: var(--hover); }
+  .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+  .btn.sm { padding: 4px 9px; font-size: 12px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
-  .s-awaiting_nick { color: var(--warn); } .s-needs_fruit { color: var(--bad); } .s-queued { color: var(--accent); }
-  .s-assigned, .s-trading { color: var(--good); } .s-done { color: var(--good); } .s-failed { color: var(--bad); } .s-cancelled { color: var(--sub); }
-  .fruits span { display: inline-block; margin: 0 4px 4px 0; }
-  code { background: var(--panel2); padding: 2px 6px; border-radius: 4px; font-size: 12px; word-break: break-all; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
-  label.f { display: block; margin: 10px 0 4px; color: var(--sub); font-size: 12px; }
-  label.f + input, label.f + textarea { width: 100%; }
-  details summary { cursor: pointer; color: var(--sub); font-size: 12px; }
-  .hist { font-size: 12px; color: var(--sub); margin: 6px 0 0; padding-left: 16px; }
-  #login { max-width: 360px; margin: 12vh auto; }
-  .toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; display: none; max-width: 420px; }
-  .stock span { display: inline-block; margin: 0 6px 6px 0; }
-  .empty { color: var(--sub); padding: 12px 0; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); white-space: nowrap; }
+  .chip.good { background: var(--good-soft); border-color: transparent; color: var(--good); }
+  .chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .chip.bad { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
+  .chip.acc { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filters button { all: unset; cursor: pointer; padding: 5px 11px; border-radius: 999px; font-size: 13px; color: var(--sub); border: 1px solid var(--line); }
+  .filters button.on { background: var(--accent-soft); color: var(--text); border-color: transparent; }
+  .plat { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 5px; text-transform: uppercase; letter-spacing: .03em; }
+  .plat.playerok { background: rgba(155,109,255,.16); color: #b9a0ff; } .plat.funpay { background: rgba(63,160,255,.16); color: #8cc4ff; } .plat.manual { background: var(--panel2); color: var(--sub); }
+  .fruit { font-weight: 600; }
+  .stock { display: flex; flex-wrap: wrap; gap: 8px; }
+  .stock .s { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 96px; }
+  .stock .s b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stock .s.short { border-color: rgba(240,97,109,.55); background: var(--bad-soft); }
+  .stock .s.zero b { color: var(--faint); }
+  .feed { display: grid; gap: 2px; max-height: 420px; overflow: auto; }
+  .feed div { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+  .feed div:last-child { border-bottom: 0; }
+  .feed .t { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .empty { color: var(--sub); padding: 22px 0; text-align: center; }
+  details.log summary { cursor: pointer; color: var(--faint); font-size: 12px; list-style: none; }
+  details.log summary::-webkit-details-marker { display: none; }
+  details.log ul { margin: 6px 0 0; padding-left: 16px; font-size: 12px; color: var(--sub); }
+  label.f { display: block; margin: 14px 0 6px; color: var(--sub); font-size: 12px; }
+  label.check { display: flex; gap: 8px; align-items: center; margin: 10px 0; cursor: pointer; }
+  .wide { width: 100%; }
+  code { background: var(--panel2); padding: 2px 6px; border-radius: 5px; font-size: 12px; word-break: break-all; }
+  .codebox { display: flex; gap: 8px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; font: 12px ui-monospace, Consolas, monospace; }
+  .codebox span { flex: 1; word-break: break-all; }
+  ol.steps { margin: 0; padding-left: 18px; color: var(--sub); } ol.steps li { margin-bottom: 6px; }
+  #login { max-width: 380px; margin: 14vh auto; }
+  .toast { position: fixed; right: 22px; bottom: 22px; background: var(--panel2); border: 1px solid var(--line); padding: 11px 15px; border-radius: 9px; display: none; max-width: 440px; box-shadow: 0 10px 30px rgba(0,0,0,.4); z-index: 20; }
+  .pill { display: inline-flex; gap: 7px; align-items: center; }
+  .attention td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+  .acc-empty td { opacity: .6; }
 </style>
 </head>
 <body>
 <div id="login" class="card" style="display:none">
   <h2 id="loginTitle">Вход в панель</h2>
   <p class="muted" id="loginHint"></p>
-  <input id="pw" type="password" placeholder="Пароль" style="width:100%">
-  <div class="row" style="margin-top:10px"><button class="b primary" id="loginBtn">Войти</button></div>
+  <input id="pw" type="password" placeholder="Пароль" class="wide">
+  <div class="row" style="margin-top:12px"><button class="btn primary" id="loginBtn">Войти</button></div>
 </div>
 
-<div id="app" style="display:none">
-<header>
-  <h1>Автовыдача Blox Fruits</h1>
-  <nav>
-    <button data-tab="orders" class="on">Заказы</button>
-    <button data-tab="accounts">Аккаунты</button>
-    <button data-tab="items">Товары</button>
-    <button data-tab="settings">Настройки</button>
-  </nav>
-  <span style="flex:1"></span>
-  <span class="pill" id="pokStatus"><span class="dot"></span>Playerok</span>
-  <button class="b" id="logoutBtn">Выйти</button>
-</header>
-<main>
-  <section id="tab-orders" class="on">
-    <div class="card">
-      <h2>Активные заказы</h2>
-      <div id="activeOrders"></div>
-    </div>
-    <div class="card">
-      <h2>Добавить заказ вручную</h2>
-      <p class="muted">Для заказов с других площадок или для проверки. Сразу попадает в очередь.</p>
-      <div class="row">
-        <input id="moFruit" placeholder="Фрукт (Dragon)" list="fruitList">
-        <input id="moNick" placeholder="Ник Roblox покупателя">
-        <input id="moNote" placeholder="Заметка (необязательно)">
-        <button class="b primary" id="moAdd">В очередь</button>
+<div id="app" class="layout" style="display:none">
+  <aside>
+    <div class="brand"><i></i>Автовыдача</div>
+    <button class="nav on" data-tab="dash">Сводка</button>
+    <button class="nav" data-tab="orders">Заказы <span class="count" id="attnCount" style="display:none"></span></button>
+    <button class="nav" data-tab="accounts">Аккаунты и склад</button>
+    <button class="nav" data-tab="items">Товары</button>
+    <button class="nav" data-tab="platforms">Площадки</button>
+    <button class="nav" data-tab="messages">Сообщения</button>
+    <button class="nav" data-tab="settings">Настройки</button>
+    <div class="platforms" id="sidePlatforms"></div>
+  </aside>
+  <main>
+    <section id="tab-dash" class="on">
+      <div class="head"><h1>Сводка</h1><span class="sp"></span><span class="faint" id="updated"></span></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid2">
+        <div>
+          <div class="card"><h2>Требует внимания</h2><div id="attention"></div></div>
+          <div class="card"><h2>Склад по фруктам <span class="muted">на включённых аккаунтах</span></h2><div class="stock" id="stockDash"></div></div>
+        </div>
+        <div>
+          <div class="card"><h2>Площадки</h2><div id="platformsDash"></div></div>
+          <div class="card"><h2>Последние события</h2><div class="feed" id="feed"></div></div>
+        </div>
       </div>
-    </div>
-    <div class="card">
-      <h2>История</h2>
-      <div id="historyOrders"></div>
-    </div>
-  </section>
+    </section>
 
-  <section id="tab-accounts">
-    <div class="card">
-      <h2>Остаток фруктов на всех аккаунтах</h2>
-      <div class="stock" id="stock"></div>
-    </div>
-    <div class="card">
-      <h2>Аккаунты-выдатчики</h2>
-      <div id="accounts"></div>
-    </div>
-    <div class="grid2">
-      <div class="card">
-        <h2>Добавить аккаунты</h2>
-        <p class="muted">По одному в строке: <code>Ник</code> или <code>Ник: Dragon, Kitsune x2</code>. Фрукты можно не писать: скрипт в игре сам пришлёт, что лежит в инвентаре. Пароли от Roblox сюда не вставляй, серверу они не нужны.</p>
-        <textarea id="accText" placeholder="SellerBot_1: Dragon, Kitsune x2&#10;SellerBot_2"></textarea>
-        <div class="row" style="margin-top:8px"><button class="b primary" id="accAdd">Добавить</button></div>
+    <section id="tab-orders">
+      <div class="head"><h1>Заказы</h1><span class="sp"></span><button class="btn" id="toggleManual">+ Заказ вручную</button></div>
+      <div class="card" id="manualCard" style="display:none">
+        <h2>Новый заказ вручную</h2>
+        <p class="muted" style="margin-top:-6px">Для заказов из других мест или для проверки. Сразу встаёт в очередь.</p>
+        <div class="row">
+          <input id="moFruit" placeholder="Фрукт (Тигр, Dragon…)" list="fruitList">
+          <input id="moNick" placeholder="Ник Roblox покупателя">
+          <input id="moNote" placeholder="Заметка">
+          <button class="btn primary" id="moAdd">В очередь</button>
+        </div>
       </div>
       <div class="card">
-        <h2>Как подключить аккаунт к игре</h2>
-        <ol class="muted" style="padding-left:18px;margin:0">
-          <li>Зайди этим аккаунтом в Blox Fruits и запусти скрипт в Saiko (строка ниже).</li>
-          <li>В окне скрипта вставь адрес сервера и ключ аккаунта (кнопка «Ключ» в таблице), нажми «Автовыдача: ВКЛ».</li>
-          <li>Аккаунт станет «в сети», и бот начнёт брать заказы с теми фруктами, что у него есть.</li>
-        </ol>
-        <p class="muted" style="margin-top:10px">Скрипт для executor'а:</p>
-        <code id="loaderLine"></code>
-        <p class="muted">Адрес сервера: <code id="serverUrl"></code></p>
+        <div class="row" style="margin-bottom:14px">
+          <div class="filters" id="orderFilters"></div>
+          <span style="flex:1"></span>
+          <select id="platFilter"><option value="">Все площадки</option><option value="playerok">Playerok</option><option value="funpay">FunPay</option><option value="manual">Вручную</option></select>
+          <input id="orderSearch" placeholder="Поиск: ник, покупатель, фрукт, №" style="width:240px">
+        </div>
+        <div id="ordersTable"></div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section id="tab-items">
-    <div class="card">
-      <h2>Как бот понимает, какой фрукт купили</h2>
-      <p class="muted">Бот ищет название фрукта в названии товара на площадке (английское или русское: Dragon, Дракон, Тигр, Leopard, Кицунэ…). Если название товара особенное, добавь правило: если в названии есть слово, выдавать этот фрукт. Правила проверяются первыми.</p>
-      <div class="row">
-        <input id="ruleKey" placeholder="Слово в названии товара">
-        <input id="ruleFruit" placeholder="Фрукт" list="fruitList">
-        <button class="b primary" id="ruleAdd">Добавить правило</button>
+    <section id="tab-accounts">
+      <div class="head"><h1>Аккаунты и склад</h1></div>
+      <div class="card"><h2>Склад по фруктам</h2><div class="stock" id="stock"></div></div>
+      <div class="grid2e">
+        <div class="card">
+          <h2>Добавить аккаунты</h2>
+          <p class="muted" style="margin-top:-6px">Одна строка = один аккаунт и что на нём лежит. Можно по-русски. Пароли не вставляй: серверу нужен только ник, всё лишнее отбрасывается.</p>
+          <textarea id="accText" placeholder="Seller_01 Тигр&#10;Seller_02 Газ&#10;Seller_03 - Dragon&#10;Seller_04: Kitsune"></textarea>
+          <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
+        </div>
+        <div class="card">
+          <h2>Как подключить аккаунт к игре</h2>
+          <ol class="steps">
+            <li>Зайди этим аккаунтом в Blox Fruits и запусти в Saiko строку ниже.</li>
+            <li>В окне скрипта вставь ключ аккаунта (кнопка «Ключ» в таблице) и нажми «Автовыдача с сервера».</li>
+            <li>Аккаунт станет «в сети», сам пришлёт, что у него лежит, и будет брать подходящие заказы.</li>
+          </ol>
+          <label class="f">Скрипт для Saiko</label>
+          <div class="codebox"><span id="loaderLine"></span><button class="btn sm" id="copyLoader">Копировать</button></div>
+        </div>
       </div>
-      <div id="rules" style="margin-top:12px"></div>
-    </div>
-  </section>
+      <div class="card">
+        <div class="row" style="margin-bottom:12px">
+          <h2 style="margin:0">Аккаунты</h2>
+          <span style="flex:1"></span>
+          <div class="filters" id="accFilters"></div>
+        </div>
+        <div id="accounts"></div>
+      </div>
+    </section>
 
-  <section id="tab-settings">
-    <div class="card">
-      <h2>Playerok</h2>
-      <p class="muted" id="pokDetail"></p>
-      <label class="f"><input type="checkbox" id="s_playerok_enabled"> Бот Playerok включён</label>
-      <label class="f">Cookies аккаунта Playerok (минимум <code>token=…</code>). Хранятся только на этом компьютере.</label>
-      <textarea id="s_playerok_cookies" placeholder="token=eyJhbGciOi...; __ddg5_=..."></textarea>
-      <label class="f">User-Agent браузера, из которого взяты cookies (необязательно)</label>
-      <input id="s_playerok_user_agent" placeholder="Mozilla/5.0 ...">
-      <label class="f">Прокси (необязательно): user:pass@ip:port</label>
-      <input id="s_playerok_proxy">
-      <label class="f"><input type="checkbox" id="s_playerok_mark_sent"> После выдачи отмечать заказ на Playerok выполненным</label>
-      <label class="f"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
-    </div>
-    <div class="card">
-      <h2>Сообщения покупателю</h2>
-      <p class="muted">Подстановки: {fruit} {nick} {link} {account} {position} {wait} {reason}</p>
-      <div id="msgFields"></div>
-    </div>
-    <div class="card">
-      <h2>Прочее</h2>
-      <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
-      <input id="s_agent_offline_after" style="width:120px">
-      <label class="f">Новый пароль панели (оставь пустым, чтобы не менять)</label>
-      <input id="s_panel_password" type="password" style="width:260px">
-    </div>
-    <div class="row"><button class="b primary" id="saveSettings">Сохранить настройки</button><span class="muted">Cookies и прокси применятся после перезапуска сервера.</span></div>
-  </section>
-</main>
+    <section id="tab-items">
+      <div class="head"><h1>Товары</h1></div>
+      <div class="card">
+        <h2>Как бот понимает, какой фрукт купили</h2>
+        <p class="muted">Бот ищет фрукт в названии товара: английское или русское имя (Dragon, Дракон, Тигр, Leopard, Кицунэ, Газ…). Если название особенное, добавь правило «если в названии есть слово → выдавать фрукт». Правила проверяются первыми.</p>
+        <div class="row">
+          <input id="ruleKey" placeholder="Слово в названии товара">
+          <input id="ruleFruit" placeholder="Фрукт" list="fruitList">
+          <button class="btn primary" id="ruleAdd">Добавить правило</button>
+        </div>
+      </div>
+      <div class="card"><h2>Правила</h2><div id="rules"></div></div>
+      <div class="card">
+        <h2>Проверить название</h2>
+        <div class="row"><input id="testTitle" placeholder="Вставь название товара с площадки" style="flex:1"><span id="testResult" class="chip">—</span></div>
+      </div>
+    </section>
+
+    <section id="tab-platforms">
+      <div class="head"><h1>Площадки</h1><span class="sp"></span><span class="faint">После смены ключей перезапусти start.bat</span></div>
+      <div class="grid2e">
+        <div class="card">
+          <h2><span class="plat playerok">Playerok</span> <span class="pill muted" id="pokState"></span></h2>
+          <label class="check"><input type="checkbox" id="s_playerok_enabled"> Включить бота Playerok</label>
+          <label class="f">Cookies аккаунта (минимум <code>token=…</code>)</label>
+          <textarea id="s_playerok_cookies" style="min-height:70px"></textarea>
+          <label class="f">User-Agent браузера (необязательно)</label>
+          <input id="s_playerok_user_agent" class="wide" placeholder="Mozilla/5.0 ...">
+          <label class="f">Прокси (необязательно): user:pass@ip:port</label>
+          <input id="s_playerok_proxy" class="wide">
+          <label class="check"><input type="checkbox" id="s_playerok_mark_sent"> После выдачи отмечать заказ выполненным</label>
+          <details class="log"><summary>Где взять cookies ▸</summary><ol class="steps" style="margin-top:8px">
+            <li>Открой playerok.com в браузере, где ты вошёл.</li><li>F12 → Application → Cookies → https://playerok.com.</li>
+            <li>Скопируй значение <code>token</code> и вставь как <code>token=значение</code>. Если есть <code>__ddg5_</code>, добавь через <code>; </code>.</li></ol></details>
+        </div>
+        <div class="card">
+          <h2><span class="plat funpay">FunPay</span> <span class="pill muted" id="fpState"></span></h2>
+          <label class="check"><input type="checkbox" id="s_funpay_enabled"> Включить бота FunPay</label>
+          <label class="f">golden_key аккаунта</label>
+          <input id="s_funpay_golden_key" class="wide" type="password">
+          <label class="f">User-Agent браузера, где взят golden_key (желательно)</label>
+          <input id="s_funpay_user_agent" class="wide" placeholder="Mozilla/5.0 ...">
+          <p class="muted">На FunPay заказ подтверждает покупатель, поэтому после выдачи бот просит его подтвердить.</p>
+          <details class="log"><summary>Где взять golden_key ▸</summary><ol class="steps" style="margin-top:8px">
+            <li>Открой funpay.com в браузере, где ты вошёл.</li><li>F12 → Application → Cookies → https://funpay.com.</li>
+            <li>Скопируй значение <code>golden_key</code>. User-Agent: F12 → Console → <code>navigator.userAgent</code>.</li></ol></details>
+        </div>
+      </div>
+      <div class="row"><button class="btn primary save">Сохранить</button></div>
+    </section>
+
+    <section id="tab-messages">
+      <div class="head"><h1>Сообщения покупателю</h1></div>
+      <div class="card">
+        <p class="muted" style="margin-top:0">Подстановки: <code>{fruit}</code> <code>{nick}</code> <code>{link}</code> <code>{account}</code> <code>{position}</code> <code>{wait}</code> <code>{reason}</code></p>
+        <div id="msgFields"></div>
+      </div>
+      <div class="row"><button class="btn primary save">Сохранить</button></div>
+    </section>
+
+    <section id="tab-settings">
+      <div class="head"><h1>Настройки</h1></div>
+      <div class="card">
+        <h2>Выдача</h2>
+        <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
+        <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
+        <input id="s_agent_offline_after" style="width:120px">
+      </div>
+      <div class="card">
+        <h2>Уведомления в этом браузере</h2>
+        <label class="check"><input type="checkbox" id="notifySound"> Звук при новом заказе и проблеме</label>
+        <label class="check"><input type="checkbox" id="notifyDesktop"> Уведомления на рабочем столе</label>
+        <p class="faint">Работают, пока панель открыта во вкладке.</p>
+      </div>
+      <div class="card">
+        <h2>Безопасность</h2>
+        <label class="f">Новый пароль панели (оставь пустым, чтобы не менять)</label>
+        <input id="s_panel_password" type="password" style="width:280px">
+        <div class="row" style="margin-top:14px"><button class="btn" id="logoutBtn">Выйти из панели</button></div>
+      </div>
+      <div class="row"><button class="btn primary save">Сохранить</button></div>
+    </section>
+  </main>
 </div>
 <datalist id="fruitList"></datalist>
 <div class="toast" id="toast"></div>
@@ -174,28 +283,38 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const STATUS = {
-  awaiting_nick: "ждём ник", needs_fruit: "укажи фрукт", queued: "в очереди", assigned: "аккаунт ждёт покупателя",
-  trading: "трейд", done: "выдано", failed: "не выдано", cancelled: "отменён",
+  awaiting_nick: ["ждём ник", "warn"], needs_fruit: ["укажи фрукт", "bad"], queued: ["в очереди", "acc"],
+  assigned: ["ждёт покупателя в игре", "good"], trading: ["идёт трейд", "good"], done: ["выдано", "good"],
+  failed: ["не выдано", "bad"], cancelled: ["отменён", ""],
 };
+const PLAT = { playerok: "Playerok", funpay: "FunPay", manual: "Вручную" };
 const MSG_KEYS = [
   ["msg_greeting", "Приветствие после оплаты"], ["msg_bad_nick", "Если прислали не ник"],
   ["msg_nick_not_found", "Ник не найден в Roblox"], ["msg_queued", "Ник принят, в очереди"],
   ["msg_unknown_fruit", "Ник принят, фрукт не распознан"], ["msg_assigned", "Бот готов, ссылка на сервер"],
-  ["msg_done", "Выдано"], ["msg_failed", "Не получилось"],
+  ["msg_done", "Выдано"], ["msg_failed", "Не получилось выдать"],
 ];
-let S = null;
+const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
+const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
+let S = null, orderFilter = "active", accFilter = "all", known = null;
 
-function esc(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-function toast(t) { const el = $("#toast"); el.textContent = t; el.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = "none", 3500); }
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function toast(t) { const el = $("#toast"); el.textContent = t; el.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = "none", 4500); }
 function ago(ts) {
   if (!ts) return "никогда";
   const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
   if (s < 60) return s + " с назад"; if (s < 3600) return Math.round(s / 60) + " мин назад";
-  if (s < 86400) return Math.round(s / 3600) + " ч назад"; return new Date(ts * 1000).toLocaleString("ru");
+  if (s < 86400) return Math.round(s / 3600) + " ч назад"; return new Date(ts * 1000).toLocaleDateString("ru");
 }
-function time(ts) { return ts ? new Date(ts * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""; }
+const hm = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" }) : "";
+const dt = (ts) => ts ? new Date(ts * 1000).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+const statusChip = (s) => { const [t, c] = STATUS[s] || [s, ""]; return `<span class="chip ${c}">${esc(t)}</span>`; };
+const platTag = (p) => `<span class="plat ${esc(p)}">${esc(PLAT[p] || p)}</span>`;
+function needsAttention(o) {
+  if (o.status === "needs_fruit" || o.status === "failed") return true;
+  return o.status === "awaiting_nick" && Date.now() / 1000 - o.created_at > 1800;
+}
+const allOrders = () => [...S.active, ...S.history];
 
 async function api(method, url, body) {
   const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
@@ -209,131 +328,246 @@ async function showLogin() {
   const a = await (await fetch("/api/auth")).json();
   $("#app").style.display = "none"; $("#login").style.display = "block";
   $("#loginTitle").textContent = a.has_password ? "Вход в панель" : "Придумай пароль для панели";
-  $("#loginHint").textContent = a.has_password ? "" : "Первый запуск. Этот пароль будет нужен, чтобы открыть панель.";
+  $("#loginHint").textContent = a.has_password ? "" : "Первый запуск. Этот пароль понадобится, чтобы открыть панель.";
   $("#loginBtn").textContent = a.has_password ? "Войти" : "Сохранить и войти";
   $("#loginBtn").onclick = async () => {
     const r = await fetch(a.has_password ? "/api/login" : "/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("#pw").value }) });
     if (!r.ok) { toast((await r.json()).detail || "Ошибка"); return; }
-    $("#login").style.display = "none"; $("#app").style.display = "block"; load(true);
+    load(true);
   };
 }
 
-function orderRow(o, active) {
-  const acc = S.accounts.find((a) => a.id === o.account_id);
-  const hist = o.history.map((h) => `<li>${esc(time(h[0]))} ${esc(h[1])}</li>`).join("");
-  let actions = "";
-  if (active) {
-    if (o.status === "needs_fruit" || o.status === "awaiting_nick" || o.status === "queued")
-      actions += `<button class="b" data-act="set_fruit" data-id="${o.id}">Фрукт</button> `;
-    if (o.status === "awaiting_nick" || o.status === "needs_fruit" || o.status === "queued")
-      actions += `<button class="b" data-act="set_nick" data-id="${o.id}">Ник</button> `;
-    if (o.status === "assigned" || o.status === "trading")
-      actions += `<button class="b" data-act="requeue" data-id="${o.id}">В очередь</button> `;
-    actions += `<button class="b" data-act="done" data-id="${o.id}">Выдал сам</button> <button class="b danger" data-act="cancel" data-id="${o.id}">Отменить</button>`;
-  } else if (o.status === "failed" || o.status === "cancelled") {
-    actions = `<button class="b" data-act="requeue" data-id="${o.id}">Повторить</button> <button class="b" data-act="done" data-id="${o.id}">Выдал сам</button>`;
-  }
-  return `<tr>
-    <td>#${o.id}<div class="muted">${esc(time(o.created_at))}</div></td>
-    <td><span class="tag">${esc(o.platform)}</span><div class="muted">${esc(o.buyer)}</div></td>
-    <td><b>${esc(o.fruit || "?")}</b><div class="muted">${esc(o.item_title)}</div></td>
-    <td>${esc(o.nick || "—")}</td>
-    <td class="s-${esc(o.status)}">${esc(STATUS[o.status] || o.status)}${acc ? `<div class="muted">${esc(acc.username)}</div>` : ""}${o.error ? `<div class="muted">${esc(o.error)}</div>` : ""}
-      <details><summary>журнал</summary><ul class="hist">${hist}</ul></details></td>
-    <td style="white-space:nowrap">${actions}</td></tr>`;
+/* ---------- уведомления ---------- */
+function beep(kind) {
+  if (localStorage.getItem("notifySound") === "0") return;
+  try {
+    const ctx = beep.ctx || (beep.ctx = new AudioContext());
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = kind === "bad" ? 330 : 880; o.type = "sine";
+    g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.4);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.42);
+  } catch {}
 }
-function orderTable(list, active) {
-  if (!list.length) return `<div class="empty">${active ? "Нет активных заказов" : "Пока пусто"}</div>`;
-  return `<table><tr><th>Заказ</th><th>Площадка</th><th>Фрукт</th><th>Ник Roblox</th><th>Статус</th><th></th></tr>${list.map((o) => orderRow(o, active)).join("")}</table>`;
+function notify(title, body, kind) {
+  beep(kind);
+  if (localStorage.getItem("notifyDesktop") === "1" && "Notification" in window && Notification.permission === "granted") new Notification(title, { body });
+}
+function checkNotifications() {
+  const now = {}; allOrders().forEach((o) => now[o.id] = o.status);
+  if (known) {
+    for (const o of allOrders()) {
+      const prev = known[o.id];
+      if (prev === undefined && o.platform !== "manual") notify("Новый заказ", `${PLAT[o.platform] || o.platform}: ${o.fruit || o.item_title}`, "good");
+      else if (prev && prev !== o.status) {
+        if (o.status === "failed") notify("Заказ не выдан", `#${o.id} ${o.fruit || ""}: ${o.error || ""}`, "bad");
+        if (o.status === "needs_fruit") notify("Нужно указать фрукт", `#${o.id}: ${o.item_title}`, "bad");
+        if (o.status === "done") notify("Выдано", `#${o.id} ${o.fruit} → ${o.nick}`, "good");
+      }
+    }
+  }
+  known = now;
+}
+
+/* ---------- отрисовка ---------- */
+function platState(k) {
+  const p = S.platforms[k] || {}, en = S.settings[k + "_enabled"] === "1";
+  return { dot: p.running ? "ok" : en ? "bad" : "", text: p.running ? "подключено: " + p.username : en ? (p.error || "подключаюсь…") : "выключено", short: p.running ? p.username : en ? "ошибка" : "выкл" };
+}
+
+function renderSide() {
+  const row = (k, name) => { const s = platState(k); return `<div class="pill"><span class="dot ${s.dot}"></span>${name}<span class="faint">${esc(s.short)}</span></div>`; };
+  const online = S.accounts.filter((a) => a.online).length;
+  $("#sidePlatforms").innerHTML = row("playerok", "Playerok") + row("funpay", "FunPay") +
+    `<div class="pill"><span class="dot ${online ? "ok" : ""}"></span>Аккаунтов в сети: ${online}/${S.accounts.length}</div>`;
+  const attn = allOrders().filter(needsAttention).length;
+  $("#attnCount").style.display = attn ? "" : "none"; $("#attnCount").textContent = attn;
+}
+
+function stockHtml() {
+  const demand = {};
+  S.active.filter((o) => ["queued", "awaiting_nick", "needs_fruit"].includes(o.status) && o.fruit).forEach((o) => demand[o.fruit] = (demand[o.fruit] || 0) + 1);
+  const names = new Set([...Object.keys(S.stock), ...Object.keys(demand)]);
+  if (!names.size) return `<span class="muted">Нет данных: добавь аккаунты с фруктами или запусти на них скрипт</span>`;
+  return [...names].sort((a, b) => (S.stock[b] || 0) - (S.stock[a] || 0) || a.localeCompare(b)).map((f) => {
+    const have = S.stock[f] || 0, need = demand[f] || 0;
+    return `<div class="s ${need > have ? "short" : ""} ${have === 0 ? "zero" : ""}"><span class="muted">${esc(f)}</span><b>${have}</b>${need ? `<span class="faint">ждут: ${need}</span>` : ""}</div>`;
+  }).join("");
+}
+
+function orderActions(o) {
+  const b = (act, text, cls = "") => `<button class="btn sm ${cls}" data-act="${act}" data-id="${o.id}">${text}</button>`;
+  const a = [];
+  if (["needs_fruit", "awaiting_nick", "queued", "failed"].includes(o.status)) a.push(b("set_fruit", "Фрукт"), b("set_nick", "Ник"));
+  if (["assigned", "trading", "failed", "cancelled"].includes(o.status)) a.push(b("requeue", ["failed", "cancelled"].includes(o.status) ? "Повторить" : "В очередь"));
+  if (o.status !== "done") a.push(b("done", "Выдал сам"));
+  if (!["done", "cancelled"].includes(o.status)) a.push(b("cancel", "Отменить", "danger"));
+  return `<div class="row" style="justify-content:flex-end;gap:6px">${a.join("")}</div>`;
+}
+
+function renderDash() {
+  const st = S.stats, attn = allOrders().filter(needsAttention);
+  const queued = S.active.filter((o) => o.status === "queued").length;
+  $("#kpis").innerHTML = [
+    ["Заказов сегодня", st.today_orders, Object.entries(st.today_by_platform).map(([p, n]) => `${PLAT[p] || p}: ${n}`).join(" · ") || "пока нет"],
+    ["Выдано сегодня", st.today_done, `всего выдано: ${st.total_done}`],
+    ["В работе", S.active.length, `в очереди: ${queued}${st.avg_delivery_min != null ? ` · выдача ≈ ${st.avg_delivery_min} мин` : ""}`],
+    ["Требуют внимания", attn.length, attn.length ? "смотри ниже" : "всё в порядке", attn.length > 0],
+  ].map(([l, v, sub, alert]) => `<div class="kpi ${alert ? "alert" : ""}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="faint">${esc(sub)}</div></div>`).join("");
+
+  $("#attention").innerHTML = attn.length ? `<table><tbody>${attn.slice(0, 8).map((o) => `<tr class="attention">
+      <td class="num">#${o.id}</td><td>${platTag(o.platform)}</td><td><span class="fruit">${esc(o.fruit || "?")}</span><div class="faint">${esc(o.error || o.item_title)}</div></td>
+      <td>${statusChip(o.status)}</td><td>${orderActions(o)}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">Ничего не требует внимания 👌</div>`;
+
+  $("#stockDash").innerHTML = stockHtml();
+  $("#platformsDash").innerHTML = [["playerok", "Playerok"], ["funpay", "FunPay"]].map(([k, name]) => {
+    const s = platState(k);
+    return `<div class="row" style="padding:8px 0;border-bottom:1px dashed var(--line)"><span class="dot ${s.dot}"></span><b>${name}</b>
+      <span class="muted" style="flex:1">${esc(s.text)}</span><button class="btn sm ghost" data-go="platforms">Настроить</button></div>`;
+  }).join("") + `<div class="row" style="padding:8px 0"><span class="dot"></span><b>Bpro</b><span class="muted">позже</span></div>`;
+
+  $("#feed").innerHTML = S.feed.length ? S.feed.map((f) => `<div><span class="t">${esc(hm(f.ts))}</span><span>#${f.order} ${f.fruit ? `<b>${esc(f.fruit)}</b> · ` : ""}${esc(f.text)}</span></div>`).join("")
+    : `<div class="empty">Пока событий нет</div>`;
+  $("#updated").textContent = "обновлено " + new Date().toLocaleTimeString("ru");
+}
+
+function renderOrders() {
+  $("#orderFilters").innerHTML = ORDER_FILTERS.map(([k, t]) => {
+    const n = k === "attention" ? allOrders().filter(needsAttention).length : k === "active" ? S.active.length : "";
+    return `<button data-ofilter="${k}" class="${orderFilter === k ? "on" : ""}">${t}${n ? ` · ${n}` : ""}</button>`;
+  }).join("");
+  const q = $("#orderSearch").value.trim().toLowerCase().replace(/^#/, ""), pf = $("#platFilter").value;
+  let list = orderFilter === "active" ? S.active : orderFilter === "attention" ? allOrders().filter(needsAttention)
+    : orderFilter === "done" ? S.history.filter((o) => o.status === "done") : orderFilter === "failed" ? allOrders().filter((o) => o.status === "failed") : allOrders();
+  if (pf) list = list.filter((o) => o.platform === pf);
+  if (q) list = list.filter((o) => [o.id, o.nick, o.buyer, o.fruit, o.item_title].some((v) => String(v ?? "").toLowerCase().includes(q)));
+  if (!list.length) { $("#ordersTable").innerHTML = `<div class="empty">Заказов нет</div>`; return; }
+  $("#ordersTable").innerHTML = `<table><thead><tr><th>№</th><th>Площадка / покупатель</th><th>Фрукт</th><th>Ник Roblox</th><th>Статус</th><th></th></tr></thead><tbody>${list.map((o) => {
+    const acc = S.accounts.find((a) => a.id === o.account_id);
+    return `<tr class="${needsAttention(o) ? "attention" : ""}">
+      <td class="num">#${o.id}<div class="faint">${esc(dt(o.created_at))}</div></td>
+      <td>${platTag(o.platform)} <span class="muted">${esc(o.buyer)}</span></td>
+      <td><span class="fruit">${esc(o.fruit || "?")}</span><div class="faint" title="${esc(o.item_title)}">${esc(String(o.item_title || "").slice(0, 48))}</div></td>
+      <td>${o.nick ? esc(o.nick) : '<span class="faint">—</span>'}</td>
+      <td>${statusChip(o.status)}${acc ? `<div class="faint">аккаунт ${esc(acc.username)}</div>` : ""}${o.error ? `<div class="faint">${esc(o.error)}</div>` : ""}
+        <details class="log"><summary>журнал ▸</summary><ul>${o.history.map((h) => `<li>${esc(dt(h[0]))} ${esc(h[1])}</li>`).join("")}</ul></details></td>
+      <td>${orderActions(o)}</td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+
+function renderAccounts() {
+  $("#stock").innerHTML = stockHtml();
+  $("#accFilters").innerHTML = ACC_FILTERS.map(([k, t]) => `<button data-afilter="${k}" class="${accFilter === k ? "on" : ""}">${t}</button>`).join("");
+  const has = (a) => Object.values(a.fruits).some((n) => n > 0);
+  let list = S.accounts;
+  if (accFilter === "online") list = list.filter((a) => a.online);
+  if (accFilter === "full") list = list.filter(has);
+  if (accFilter === "empty") list = list.filter((a) => !has(a));
+  if (!S.accounts.length) { $("#accounts").innerHTML = `<div class="empty">Добавь аккаунты выше</div>`; return; }
+  if (!list.length) { $("#accounts").innerHTML = `<div class="empty">Нет аккаунтов под этот фильтр</div>`; return; }
+  $("#accounts").innerHTML = `<table><thead><tr><th>Аккаунт</th><th>Лежит</th><th>Связь</th><th>Ссылка для покупателя</th><th></th></tr></thead><tbody>${list.map((a) => {
+    const fr = Object.entries(a.fruits).filter(([, n]) => n > 0);
+    return `<tr class="${fr.length ? "" : "acc-empty"}">
+      <td><b>${esc(a.username)}</b>${a.enabled ? "" : ' <span class="chip">выключен</span>'}</td>
+      <td>${fr.length ? fr.map(([f, n]) => `<span class="chip acc">${esc(f)}${n > 1 ? " ×" + n : ""}</span>`).join(" ") : '<span class="chip">пусто</span>'}</td>
+      <td><span class="pill"><span class="dot ${a.online ? "ok" : ""}"></span>${a.online ? "в сети" : "не в сети"}</span><div class="faint">${a.online ? esc(a.status_text) : esc(ago(a.last_seen))}</div></td>
+      <td><input data-link="${a.id}" value="${esc(a.join_link)}" placeholder="авто: сервер, где сидит аккаунт" class="wide"></td>
+      <td><div class="row" style="justify-content:flex-end;gap:6px">
+        <button class="btn sm" data-key="${a.id}">Ключ</button><button class="btn sm" data-fruits="${a.id}">Что лежит</button>
+        <button class="btn sm" data-toggle="${a.id}">${a.enabled ? "Выкл" : "Вкл"}</button><button class="btn sm danger" data-del="${a.id}">Удалить</button></div></td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+
+function renderRules() {
+  $("#rules").innerHTML = S.rules.length ? `<table><thead><tr><th>Если в названии есть</th><th>Выдавать</th><th></th></tr></thead><tbody>${S.rules.map((r) => `<tr><td>${esc(r.keyword)}</td><td class="fruit">${esc(r.fruit)}</td><td style="text-align:right"><button class="btn sm danger" data-rule="${r.id}">Удалить</button></td></tr>`).join("")}</tbody></table>`
+    : `<div class="muted">Правил нет, работает автоопределение.</div>`;
 }
 
 function render() {
-  const p = S.playerok;
-  const dot = $("#pokStatus .dot");
-  dot.className = "dot " + (p.running ? "ok" : S.settings.playerok_enabled === "1" ? "bad" : "");
-  $("#pokStatus").title = p.error || "";
-  $("#pokDetail").textContent = p.running ? `Подключено как ${p.username}` : (p.error || "Не подключено");
-
-  $("#activeOrders").innerHTML = orderTable(S.active, true);
-  $("#historyOrders").innerHTML = orderTable(S.history, false);
-
-  const st = Object.entries(S.stock).filter(([, n]) => n > 0).sort();
-  $("#stock").innerHTML = st.length ? st.map(([f, n]) => `<span class="tag">${esc(f)} × ${n}</span>`).join("") : `<span class="muted">Нет данных: запусти скрипт на аккаунтах или впиши фрукты вручную</span>`;
-
-  $("#accounts").innerHTML = S.accounts.length ? `<table><tr><th>Аккаунт</th><th>Связь</th><th>Фрукты</th><th>Ссылка на сервер для покупателя</th><th></th></tr>` +
-    S.accounts.map((a) => `<tr>
-      <td><b>${esc(a.username)}</b>${a.enabled ? "" : ' <span class="tag">выключен</span>'}<div class="muted">${esc(a.note)}</div></td>
-      <td><span class="dot ${a.online ? "ok" : ""}"></span> ${a.online ? "в сети" : "не в сети"}<div class="muted">${esc(ago(a.last_seen))}</div><div class="muted">${esc(a.status_text)}</div></td>
-      <td class="fruits">${Object.entries(a.fruits).map(([f, n]) => `<span class="tag">${esc(f)}×${n}</span>`).join("") || '<span class="muted">—</span>'}</td>
-      <td><input data-link="${a.id}" value="${esc(a.join_link)}" placeholder="авто: текущий сервер аккаунта" style="width:100%"></td>
-      <td style="white-space:nowrap"><button class="b" data-key="${a.id}">Ключ</button> <button class="b" data-fruits="${a.id}">Фрукты</button>
-        <button class="b" data-toggle="${a.id}">${a.enabled ? "Выкл" : "Вкл"}</button> <button class="b danger" data-del="${a.id}">✕</button></td></tr>`).join("") + "</table>"
-    : `<div class="empty">Добавь аккаунты ниже</div>`;
-
-  $("#rules").innerHTML = S.rules.length ? `<table><tr><th>Если в названии есть</th><th>Выдавать</th><th></th></tr>${S.rules.map((r) => `<tr><td>${esc(r.keyword)}</td><td>${esc(r.fruit)}</td><td><button class="b danger" data-rule="${r.id}">Удалить</button></td></tr>`).join("")}</table>` : `<div class="muted">Правил нет, работает автоопределение.</div>`;
-
-  $("#serverUrl").textContent = S.server_url;
+  renderSide(); renderDash(); renderOrders(); renderAccounts(); renderRules();
   $("#loaderLine").textContent = `loadstring(game:HttpGet("${S.server_url}/script.lua"))()`;
   $("#fruitList").innerHTML = S.fruit_names.map((f) => `<option value="${esc(f)}">`).join("");
+  for (const [k, id] of [["playerok", "#pokState"], ["funpay", "#fpState"]]) { const s = platState(k); $(id).innerHTML = `<span class="dot ${s.dot}"></span>${esc(s.text)}`; }
 }
 
 function fillSettings() {
   const s = S.settings;
-  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox"]) $("#s_" + k).checked = s[k] === "1";
+  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled"]) $("#s_" + k).checked = s[k] === "1";
   $("#s_playerok_cookies").value = ""; $("#s_playerok_cookies").placeholder = s.playerok_cookies ? "Cookies сохранены. Вставь новые, чтобы заменить." : "token=eyJhbGciOi...; __ddg5_=...";
-  $("#s_playerok_user_agent").value = s.playerok_user_agent; $("#s_playerok_proxy").value = s.playerok_proxy;
+  $("#s_funpay_golden_key").value = ""; $("#s_funpay_golden_key").placeholder = s.funpay_golden_key ? "Сохранён. Вставь новый, чтобы заменить." : "";
+  $("#s_playerok_user_agent").value = s.playerok_user_agent; $("#s_playerok_proxy").value = s.playerok_proxy; $("#s_funpay_user_agent").value = s.funpay_user_agent;
   $("#s_agent_offline_after").value = s.agent_offline_after; $("#s_panel_password").value = "";
-  $("#msgFields").innerHTML = MSG_KEYS.map(([k, label]) => `<label class="f">${esc(label)}</label><textarea id="s_${k}" style="min-height:60px">${esc(s[k])}</textarea>`).join("");
+  $("#msgFields").innerHTML = MSG_KEYS.map(([k, label]) => `<label class="f">${esc(label)}</label><textarea id="s_${k}" style="min-height:64px;font-family:inherit;font-size:14px">${esc(s[k])}</textarea>`).join("");
+  $("#notifySound").checked = localStorage.getItem("notifySound") !== "0";
+  $("#notifyDesktop").checked = localStorage.getItem("notifyDesktop") === "1";
 }
 
 async function load(first) {
   try { S = await api("GET", "/api/state"); } catch { return; }
-  if (first) { $("#login").style.display = "none"; $("#app").style.display = "block"; fillSettings(); }
-  // не перерисовываем, пока человек что-то вводит в таблице
+  if (first) { $("#login").style.display = "none"; $("#app").style.display = ""; fillSettings(); }
+  checkNotifications();
   const a = document.activeElement;
-  if (!(a && a.dataset && a.dataset.link)) render();
+  if (a && a.dataset && a.dataset.link !== undefined) { renderSide(); renderDash(); return; } // не мешаем вводу ссылки
+  render();
 }
 
+/* ---------- действия ---------- */
+function switchTab(name) {
+  document.querySelectorAll("aside .nav").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === "tab-" + name));
+  history.replaceState(null, "", "#" + name);
+}
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("button"); if (!t) return;
-  if (t.dataset.tab) {
-    document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b === t));
-    document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === "tab-" + t.dataset.tab));
+  const d = t.dataset;
+  if (d.tab) return switchTab(d.tab);
+  if (d.go) return switchTab(d.go);
+  if (d.ofilter) { orderFilter = d.ofilter; return renderOrders(); }
+  if (d.afilter) { accFilter = d.afilter; return renderAccounts(); }
+  if (d.act) {
+    let value = "";
+    if (d.act === "set_fruit") { value = prompt("Какой фрукт выдать? (Тигр, Dragon…)"); if (!value) return; }
+    if (d.act === "set_nick") { value = prompt("Ник Roblox покупателя"); if (!value) return; }
+    if (d.act === "cancel" && !confirm("Отменить заказ #" + d.id + "? Покупателю ничего не напишется.")) return;
+    if (d.act === "done" && !confirm("Отметить заказ #" + d.id + " выданным? Используй, если выдал вручную.")) return;
+    await api("POST", "/api/orders/" + d.id, { action: d.act, value }); return load();
+  }
+  if (d.key) {
+    const a = S.accounts.find((x) => x.id == d.key);
+    try { await navigator.clipboard.writeText(a.agent_key); toast("Ключ " + a.username + " скопирован. Вставь его в окно скрипта."); } catch { prompt("Ключ аккаунта " + a.username, a.agent_key); }
     return;
   }
-  if (t.dataset.act) {
-    const id = t.dataset.id; let value = "";
-    if (t.dataset.act === "set_fruit") { value = prompt("Какой фрукт выдать? (например Dragon)"); if (!value) return; }
-    if (t.dataset.act === "set_nick") { value = prompt("Ник Roblox покупателя"); if (!value) return; }
-    if (t.dataset.act === "cancel" && !confirm("Отменить заказ #" + id + "?")) return;
-    await api("POST", "/api/orders/" + id, { action: t.dataset.act, value }); return load();
-  }
-  if (t.dataset.key) {
-    const a = S.accounts.find((x) => x.id == t.dataset.key);
-    try { await navigator.clipboard.writeText(a.agent_key); toast("Ключ " + a.username + " скопирован"); } catch { prompt("Ключ аккаунта", a.agent_key); }
-    return;
-  }
-  if (t.dataset.fruits) {
-    const a = S.accounts.find((x) => x.id == t.dataset.fruits);
-    const cur = Object.entries(a.fruits).map(([f, n]) => n > 1 ? `${f} x${n}` : f).join(", ");
-    const v = prompt("Фрукты на " + a.username + " через запятую (Dragon, Kitsune x2). Скрипт в игре перезапишет список, когда подключится.", cur);
+  if (d.fruits) {
+    const a = S.accounts.find((x) => x.id == d.fruits);
+    const cur = Object.entries(a.fruits).filter(([, n]) => n > 0).map(([f, n]) => n > 1 ? `${f} x${n}` : f).join(", ");
+    const v = prompt(`Что лежит на ${a.username}? (например: Тигр). Пусто = ничего. Скрипт в игре обновит сам, когда подключится.`, cur);
     if (v === null) return;
     const fr = {};
-    v.split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => { const m = p.match(/^(.+?)\s*[x×]\s*(\d+)$/i); const name = m ? m[1].trim() : p; fr[name] = (fr[name] || 0) + (m ? +m[2] : 1); });
+    v.split(",").map((s) => s.trim()).filter(Boolean).forEach((p) => { const m = p.match(/^(.+?)\s*[x×х]\s*(\d+)$/i); const name = m ? m[1].trim() : p; fr[name] = (fr[name] || 0) + (m ? +m[2] : 1); });
     await api("PATCH", "/api/accounts/" + a.id, { fruits: fr }); return load();
   }
-  if (t.dataset.toggle) { const a = S.accounts.find((x) => x.id == t.dataset.toggle); await api("PATCH", "/api/accounts/" + a.id, { enabled: !a.enabled }); return load(); }
-  if (t.dataset.del) { if (!confirm("Удалить аккаунт?")) return; await api("DELETE", "/api/accounts/" + t.dataset.del); return load(); }
-  if (t.dataset.rule) { await api("DELETE", "/api/rules/" + t.dataset.rule); return load(); }
+  if (d.toggle) { const a = S.accounts.find((x) => x.id == d.toggle); await api("PATCH", "/api/accounts/" + a.id, { enabled: !a.enabled }); return load(); }
+  if (d.del) { if (!confirm("Удалить аккаунт из панели?")) return; await api("DELETE", "/api/accounts/" + d.del); return load(); }
+  if (d.rule) { await api("DELETE", "/api/rules/" + d.rule); return load(); }
+  if (t.classList.contains("save")) return saveSettings();
 });
 document.addEventListener("change", async (e) => {
   const t = e.target;
-  if (t.dataset && t.dataset.link) { await api("PATCH", "/api/accounts/" + t.dataset.link, { join_link: t.value }); toast("Ссылка сохранена"); t.blur(); load(); }
+  if (t.dataset && t.dataset.link !== undefined) { await api("PATCH", "/api/accounts/" + t.dataset.link, { join_link: t.value }); toast("Ссылка сохранена"); t.blur(); load(); }
 });
+$("#orderSearch").addEventListener("input", renderOrders);
+$("#platFilter").addEventListener("change", renderOrders);
+$("#toggleManual").onclick = () => { const c = $("#manualCard"); c.style.display = c.style.display === "none" ? "" : "none"; };
+$("#copyLoader").onclick = async () => { try { await navigator.clipboard.writeText($("#loaderLine").textContent); toast("Скопировано"); } catch {} };
 
 $("#accAdd").onclick = async () => {
   const r = await api("POST", "/api/accounts", { text: $("#accText").value });
-  toast(r.added.length ? "Добавлено: " + r.added.join(", ") : "Ничего не добавлено (проверь ники или такие уже есть)");
+  const parts = [];
+  if (r.added.length) parts.push("Добавлено: " + r.added.join(", "));
+  if (r.skipped.length) parts.push("Пропущено: " + r.skipped.join("; "));
+  if (r.ignored) parts.push(`Лишнее в строках (пароли и т.п.) не сохранено: ${r.ignored}`);
+  toast(parts.join(". ") || "Ничего не добавлено");
   if (r.added.length) $("#accText").value = ""; load();
 };
 $("#moAdd").onclick = async () => {
@@ -344,20 +578,41 @@ $("#ruleAdd").onclick = async () => {
   await api("POST", "/api/rules", { keyword: $("#ruleKey").value, fruit: $("#ruleFruit").value });
   $("#ruleKey").value = ""; $("#ruleFruit").value = ""; load();
 };
-$("#saveSettings").onclick = async () => {
+let testT;
+$("#testTitle").addEventListener("input", () => {
+  clearTimeout(testT);
+  testT = setTimeout(async () => {
+    const v = $("#testTitle").value.trim(); if (!v) { $("#testResult").className = "chip"; $("#testResult").textContent = "—"; return; }
+    const r = await api("GET", "/api/detect?title=" + encodeURIComponent(v));
+    $("#testResult").className = "chip " + (r.fruit ? "good" : "bad"); $("#testResult").textContent = r.fruit ? "→ " + r.fruit : "не распознан";
+  }, 300);
+});
+$("#notifySound").onchange = (e) => { localStorage.setItem("notifySound", e.target.checked ? "1" : "0"); if (e.target.checked) beep("good"); };
+$("#notifyDesktop").onchange = async (e) => {
+  if (e.target.checked && "Notification" in window && Notification.permission !== "granted") {
+    const p = await Notification.requestPermission(); if (p !== "granted") { e.target.checked = false; toast("Браузер не разрешил уведомления"); }
+  }
+  localStorage.setItem("notifyDesktop", e.target.checked ? "1" : "0");
+};
+
+async function saveSettings() {
   const v = {};
-  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox"]) v[k] = $("#s_" + k).checked ? "1" : "0";
+  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled"]) v[k] = $("#s_" + k).checked ? "1" : "0";
   if ($("#s_playerok_cookies").value.trim()) v.playerok_cookies = $("#s_playerok_cookies").value.trim();
+  if ($("#s_funpay_golden_key").value.trim()) v.funpay_golden_key = $("#s_funpay_golden_key").value.trim();
   v.playerok_user_agent = $("#s_playerok_user_agent").value.trim(); v.playerok_proxy = $("#s_playerok_proxy").value.trim();
+  v.funpay_user_agent = $("#s_funpay_user_agent").value.trim();
   v.agent_offline_after = $("#s_agent_offline_after").value.trim() || "60";
   if ($("#s_panel_password").value) v.panel_password = $("#s_panel_password").value;
   for (const [k] of MSG_KEYS) v[k] = $("#s_" + k).value;
-  const r = await api("POST", "/api/settings", { values: v }); toast("Сохранено. " + (r.note || "")); S = await api("GET", "/api/state"); fillSettings(); render();
-};
+  const r = await api("POST", "/api/settings", { values: v });
+  toast("Сохранено. " + (r.note || ""));
+  S = await api("GET", "/api/state"); fillSettings(); render();
+}
 $("#logoutBtn").onclick = async () => { await api("POST", "/api/logout"); showLogin(); };
 $("#pw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#loginBtn").click(); });
 
-load(true);
+load(true).then(() => { const h = location.hash.slice(1); if (h && document.getElementById("tab-" + h)) switchTab(h); });
 setInterval(() => { if ($("#app").style.display !== "none") load(); }, 4000);
 </script>
 </body>

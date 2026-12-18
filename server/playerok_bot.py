@@ -2,13 +2,13 @@
 
 Слушает новые сделки и сообщения, отправляет сообщения из outbox и отмечает сделки выполненными.
 """
-import json
 import logging
 import threading
 import time
 import traceback
 
 import logic
+import outbox
 import store as S
 
 log = logging.getLogger("autogive.playerok")
@@ -75,31 +75,13 @@ def _handle_event(acc, event):
 def _outbox_worker(acc, stop: threading.Event):
     from playerokapi.enums import ItemDealStatuses
 
-    while not stop.is_set():
-        try:
-            for m in S.rows("SELECT * FROM outbox WHERE platform=? AND sent_at IS NULL AND tries<5 ORDER BY id LIMIT 10", (PLATFORM,)):
-                try:
-                    acc.send_message(chat_id=m["chat_id"], text=m["text"])
-                    S.execute("UPDATE outbox SET sent_at=? WHERE id=?", (S.now(), m["id"]))
-                except Exception as e:  # noqa: BLE001
-                    S.execute("UPDATE outbox SET tries=tries+1, error=? WHERE id=?", (str(e)[:300], m["id"]))
-                    log.warning("Не отправилось сообщение #%s: %s", m["id"], e)
-                time.sleep(1.2)  # не спамим площадку
-            if S.get_setting("playerok_mark_sent") == "1":
-                for a in S.rows("SELECT * FROM actions WHERE platform=? AND done_at IS NULL AND tries<5 ORDER BY id LIMIT 5", (PLATFORM,)):
-                    p = json.loads(a["payload"])
-                    try:
-                        if a["kind"] == "mark_sent":
-                            acc.update_deal(p["external_id"], ItemDealStatuses.SENT)
-                            if p.get("order_id"):
-                                S.add_history(p["order_id"], "На Playerok заказ отмечен как выполненный")
-                        S.execute("UPDATE actions SET done_at=? WHERE id=?", (S.now(), a["id"]))
-                    except Exception as e:  # noqa: BLE001
-                        S.execute("UPDATE actions SET tries=tries+1, error=? WHERE id=?", (str(e)[:300], a["id"]))
-                        log.warning("Не удалось отметить сделку: %s", e)
-        except Exception:  # noqa: BLE001
-            log.exception("outbox")
-        stop.wait(2)
+    def mark_sent(p: dict):
+        acc.update_deal(p["external_id"], ItemDealStatuses.SENT)
+        if p.get("order_id"):
+            S.add_history(p["order_id"], "На Playerok заказ отмечен как выполненный")
+
+    outbox.run(PLATFORM, lambda chat_id, text: acc.send_message(chat_id=chat_id, text=text),
+               {"mark_sent": mark_sent}, stop, lambda: S.get_setting("playerok_mark_sent") == "1")
 
 
 def _run():

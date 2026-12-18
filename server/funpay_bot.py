@@ -1,0 +1,94 @@
+"""Подключение к FunPay через FunPayAPI (часть проекта FunPayCardinal, https://github.com/sidor0912/FunPayCardinal).
+
+Вход по cookie golden_key. Слушает новые заказы и сообщения, отправляет сообщения из outbox.
+На FunPay продавец не может сам подтвердить заказ: это делает покупатель, поэтому бот только пишет ему.
+"""
+import logging
+import threading
+import time
+import traceback
+
+import logic
+import outbox
+import store as S
+
+log = logging.getLogger("autogive.funpay")
+PLATFORM = "funpay"
+
+state = {"running": False, "username": "", "error": "", "started_at": 0.0}
+
+
+def _chat_key(a: int, b: int) -> str:
+    x, y = sorted([int(a), int(b)])
+    return f"users-{x}-{y}"
+
+
+def _handle_event(acc, event):
+    from FunPayAPI.common.enums import EventTypes
+
+    t = event.type
+    if t is EventTypes.NEW_ORDER:
+        o = event.order
+        if o.buyer_id == acc.id or (o.buyer_username and o.buyer_username == acc.username):
+            return  # наша покупка, а не продажа
+        title = " ".join(x for x in [o.description, getattr(o, "subcategory_name", "")] if x)
+        logic.on_new_order(PLATFORM, o.id, str(o.chat_id), o.buyer_username or "", title, getattr(o, "amount", 1) or 1)
+    elif t is EventTypes.NEW_MESSAGE:
+        m = event.message
+        if not m.text or m.by_bot or not m.author_id or m.author_id == acc.id:
+            return  # своё сообщение, системное сообщение FunPay (author_id 0) или картинка
+        node = m.node_name if isinstance(m.node_name, str) and m.node_name.startswith("users-") else _chat_key(m.author_id, acc.id)
+        logic.on_buyer_message(PLATFORM, node, m.text)
+    elif t is EventTypes.ORDER_STATUS_CHANGED:
+        from FunPayAPI.common.enums import OrderStatuses
+
+        if event.order.status == OrderStatuses.REFUNDED:
+            logic.on_order_cancelled(PLATFORM, event.order.id, "возврат на FunPay")
+
+
+def _run():
+    while True:
+        if S.get_setting("funpay_enabled") != "1":
+            state.update(running=False, error="Выключено в настройках")
+            time.sleep(5)
+            continue
+        stop = threading.Event()
+        try:
+            import vendor
+
+            vendor.ensure_funpayapi()
+            from FunPayAPI.account import Account
+            from FunPayAPI.updater.runner import Runner
+
+            key = S.get_setting("funpay_golden_key").strip()
+            if key.startswith("golden_key="):
+                key = key.split("=", 1)[1].strip()
+            if not key:
+                raise RuntimeError("Не задан golden_key FunPay (Настройки в панели)")
+            acc = Account(key, user_agent=S.get_setting("funpay_user_agent").strip() or None).get()
+            state.update(running=True, username=acc.username or "", error="", started_at=time.time())
+            log.info("FunPay: вошли как %s", acc.username)
+
+            def send(chat_id: str, text: str):
+                acc.send_message(chat_id, text)
+
+            threading.Thread(target=outbox.run, args=(PLATFORM, send, {}, stop), daemon=True).start()
+            runner = Runner(acc)
+            for event in runner.listen(requests_delay=4):
+                try:
+                    _handle_event(acc, event)
+                except Exception:  # noqa: BLE001
+                    log.error("Ошибка обработки события FunPay: %s", traceback.format_exc())
+                if S.get_setting("funpay_enabled") != "1":
+                    break
+        except Exception as e:  # noqa: BLE001
+            state.update(running=False, error=f"{type(e).__name__}: {e}")
+            log.error("FunPay упал: %s", traceback.format_exc())
+        finally:
+            stop.set()
+        state["running"] = False
+        time.sleep(30)
+
+
+def start():
+    threading.Thread(target=_run, daemon=True, name="funpay").start()

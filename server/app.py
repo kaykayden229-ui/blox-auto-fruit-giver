@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 import fruits
+import funpay_bot
 import logic
 import playerok_bot
 import store as S
@@ -91,7 +92,7 @@ def logout(request: Request, response: Response):
 
 
 # ---------------- данные для панели ----------------
-SECRET_SETTINGS = {"panel_password", "playerok_cookies"}
+SECRET_SETTINGS = {"panel_password", "playerok_cookies", "funpay_golden_key"}
 
 
 def _public_account(a: dict) -> dict:
@@ -107,6 +108,34 @@ def _public_order(o: dict) -> dict:
     return o
 
 
+def _stats() -> dict:
+    lt = time.localtime()
+    day_start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    today = S.rows("SELECT status, platform FROM orders WHERE created_at>=?", (day_start,))
+    done = S.rows("SELECT created_at, assigned_at, done_at FROM orders WHERE status=? AND done_at IS NOT NULL ORDER BY id DESC LIMIT 50", (S.DONE,))
+    durations = [d["done_at"] - (d["assigned_at"] or d["created_at"]) for d in done if d["done_at"]]
+    by_platform: dict[str, int] = {}
+    for o in today:
+        by_platform[o["platform"]] = by_platform.get(o["platform"], 0) + 1
+    return {
+        "today_orders": len(today),
+        "today_done": sum(1 for o in today if o["status"] == S.DONE),
+        "today_failed": sum(1 for o in today if o["status"] == S.FAILED),
+        "today_by_platform": by_platform,
+        "total_done": (S.row("SELECT COUNT(*) n FROM orders WHERE status=?", (S.DONE,)) or {"n": 0})["n"],
+        "avg_delivery_min": round(sum(durations) / len(durations) / 60, 1) if durations else None,
+    }
+
+
+def _feed(limit: int = 40) -> list:
+    items = []
+    for o in S.rows("SELECT id, fruit, nick, platform, history FROM orders ORDER BY updated_at DESC LIMIT 60"):
+        for ts, text in json.loads(o["history"] or "[]")[-6:]:
+            items.append({"ts": ts, "order": o["id"], "fruit": o["fruit"], "platform": o["platform"], "text": text})
+    items.sort(key=lambda x: x["ts"], reverse=True)
+    return items[:limit]
+
+
 @app.get("/api/state", dependencies=[Depends(panel_auth)])
 def state():
     settings = S.all_settings()
@@ -120,7 +149,9 @@ def state():
                 stock[f] = stock.get(f, 0) + n
     return {
         "server_url": f"http://{'127.0.0.1' if HOST in ('0.0.0.0', '') else HOST}:{PORT}",
-        "playerok": playerok_bot.state,
+        "platforms": {"playerok": playerok_bot.state, "funpay": funpay_bot.state},
+        "stats": _stats(),
+        "feed": _feed(),
         "settings": settings,
         "accounts": accounts,
         "stock": stock,
@@ -139,33 +170,26 @@ class AccountsIn(BaseModel):
 
 @app.post("/api/accounts", dependencies=[Depends(panel_auth)])
 def add_accounts(body: AccountsIn):
-    added = []
+    added, skipped, ignored = [], [], 0
     for line in body.text.splitlines():
-        line = line.strip()
-        if not line:
+        if not line.strip():
             continue
-        name, _, rest = line.partition(":")
-        name = name.strip().lstrip("@")
-        # строку "логин:пароль" не храним: пароль от Roblox серверу не нужен
-        if not fruits.NICK_RE.fullmatch(name):
+        nick, fr, unknown = fruits.parse_account_line(line)
+        if not nick:
+            skipped.append(f"«{line.strip()[:30]}»: не похоже на ник Roblox")
             continue
-        fr: dict[str, int] = {}
-        for part in rest.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            cnt = 1
-            bits = part.replace("×", "x").rsplit(" x", 1)
-            if len(bits) == 2 and bits[1].strip().isdigit():
-                part, cnt = bits[0], int(bits[1])
-            c = fruits.canonical(part)
-            if c:
-                fr[c] = fr.get(c, 0) + cnt
-        if S.row("SELECT id FROM accounts WHERE lower(username)=lower(?)", (name,)):
+        ignored += len(unknown)  # пароли и прочее не сохраняем и не показываем
+        ex = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (nick,))
+        if ex:
+            if fr:  # аккаунт уже есть: обновим, что на нём лежит
+                S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), ex["id"]))
+                added.append(f"{nick} (обновлён)")
+            else:
+                skipped.append(f"{nick}: уже есть")
             continue
-        S.add_account(name, fr)
-        added.append(name)
-    return {"added": added}
+        S.add_account(nick, fr)
+        added.append(nick)
+    return {"added": added, "skipped": skipped, "ignored": ignored}
 
 
 class AccountPatch(BaseModel):
@@ -219,6 +243,11 @@ def add_rule(body: RuleIn):
 def delete_rule(rule_id: int):
     S.execute("DELETE FROM rules WHERE id=?", (rule_id,))
     return {"ok": True}
+
+
+@app.get("/api/detect", dependencies=[Depends(panel_auth)])
+def detect(title: str):
+    return {"fruit": fruits.detect(title, logic.rules())}
 
 
 class ManualOrderIn(BaseModel):
@@ -284,7 +313,7 @@ def save_settings(body: SettingsIn):
             continue
         if k in S.DEFAULT_SETTINGS:
             S.set_setting(k, v)
-    return {"ok": True, "note": "Изменения cookies/прокси применятся после перезапуска сервера"}
+    return {"ok": True, "note": "Ключи площадок и прокси применятся после перезапуска start.bat"}
 
 
 # ---------------- API для скрипта в игре ----------------
@@ -353,6 +382,7 @@ def main():
     S.conn()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     playerok_bot.start()
+    funpay_bot.start()
     log.info("Панель: http://%s:%s", "127.0.0.1" if HOST == "0.0.0.0" else HOST, PORT)
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
 

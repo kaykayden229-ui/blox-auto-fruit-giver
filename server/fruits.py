@@ -106,3 +106,45 @@ def parse_nick(text: str | None) -> str | None:
     if NICK_RE.fullmatch(t) and not t.startswith("_") and not t.endswith("_") and t.count("_") <= 1:
         return t
     return None
+
+
+def is_known(name: str) -> bool:
+    s = str(name or "").strip().lower()
+    m = re.fullmatch(r"(.+)-\1", s)
+    return (m.group(1) if m else s) in _LOOKUP
+
+
+def parse_account_line(line: str) -> tuple[str | None, dict[str, int], list[str]]:
+    """Строка из панели -> (ник, {фрукт: кол-во}, нераспознанные куски).
+    Понимает: 'Ник Тигр', 'Ник - Тигр', 'Ник: Tiger, Gas x2', 'Ник | Дракон'.
+    Пароли и прочее не сохраняются: всё, что не похоже на фрукт, попадает в нераспознанное."""
+    line = line.strip().lstrip("@")
+    if not line:
+        return None, {}, []
+    m = re.match(r"^([A-Za-z0-9_]{3,20})(?:\s*[:;|\t,—–]\s*|\s+-\s+|\s+|$)(.*)$", line)
+    if not m:
+        return None, {}, [line]
+    nick, rest = m.group(1), m.group(2)
+    found: dict[str, int] = {}
+    unknown: list[str] = []
+    for part in re.split(r"[,;:|/]+", rest):
+        part = part.strip(" -—–:\t")
+        if not part:
+            continue
+        cnt = 1
+        mm = re.fullmatch(r"(.+?)\s*[x×х\*]\s*(\d+)", part, flags=re.IGNORECASE) or re.fullmatch(r"(\d+)\s*[x×х\*]?\s*(.+)", part)
+        if mm:
+            a, b = mm.group(1), mm.group(2)
+            if a.isdigit():
+                cnt, part = int(a), b
+            else:
+                part, cnt = a, int(b)
+        # "Тигр Газ" через пробел
+        words = [part] if is_known(part) else part.split()
+        for w in words:
+            if is_known(w):
+                c = canonical(w)
+                found[c] = found.get(c, 0) + cnt
+            else:
+                unknown.append(w)
+    return nick, found, unknown
