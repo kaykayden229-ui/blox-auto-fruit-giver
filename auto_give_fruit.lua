@@ -1,0 +1,1930 @@
+--[[
+    ================================================================
+    Blox Fruits: автовыдача фрукта покупателю через торговый стол
+    ================================================================
+    Один файл, вставить в executor целиком.
+
+    Архитектура:
+      1. CONFIG: все настройки (тайминги, скорость, имена remote'ов,
+         поиск столов, пути к GUI трейда, цвета).
+      2. Утилиты: лог, безопасный pcall, ожидание с таймаутом и
+         проверкой флага остановки (sleep / waitUntil).
+      3. Remotes: обёртки invokeComm / TradeAPI. Все названия в CONFIG.
+      4. Inventory / Players: чтение фруктов и поиск покупателя.
+      5. Tables: getTradeTables() (авто-поиск + запасные координаты),
+         выбор следующего свободного стола по кругу.
+      6. Movement: полёт отрезками через TweenService, noclip,
+         ожидание стриминга, посадка на сиденье.
+      7. Trade: чтение окна трейда (собеседник, мои/его предметы),
+         добавление фрукта, проверки безопасности, подтверждение.
+      8. StateMachine: IDLE → GOTO_TABLE → WAIT_BUYER → TRADING → DONE/ERROR.
+      9. GUI: тёмное перетаскиваемое окно со сворачиванием.
+
+    ВАЖНО: всё, что помечено "ПРОВЕРЬ", зависит от текущей версии игры.
+    Сверь через Remote Spy / Dex (см. список в конце файла).
+]]
+
+----------------------------------------------------------------
+-- 0. ЗАЩИТА ОТ ПОВТОРНОГО ЗАПУСКА
+----------------------------------------------------------------
+local GLOBAL_KEY = "__AutoFruitGiver_v1"
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+
+if genv[GLOBAL_KEY] and type(genv[GLOBAL_KEY].destroy) == "function" then
+    -- Старый экземпляр: останавливаем и удаляем его GUI
+    pcall(genv[GLOBAL_KEY].destroy)
+end
+
+----------------------------------------------------------------
+-- 1. КОНФИГ
+----------------------------------------------------------------
+local CONFIG = {
+    -- Тайминги
+    WaitPerTable      = 30,    -- сек ожидания покупателя на одном столе (по умолчанию, меняется в GUI)
+    TradeOpenTimeout  = 15,    -- сек ожидания открытия окна трейда после того, как покупатель сел
+    TradeTimeout      = 90,    -- сек на весь трейд (от открытия до завершения)
+    StreamTimeout     = 10,    -- сек ожидания прогрузки области (StreamingEnabled)
+    SitTimeout        = 5,     -- сек на попытку сесть на сиденье
+    PollInterval      = 0.25,  -- шаг опроса в циклах ожидания
+
+    -- Перемещение
+    FlySpeed          = 120,   -- скорость полёта (studs/сек). Слишком большая = риск кика античитом
+    SegmentLength     = 150,   -- длина одного отрезка полёта (studs)
+    SegmentPause      = 0.05,  -- пауза между отрезками
+    FlyHeightOffset   = 4,     -- на сколько выше стола подлетать перед посадкой
+    TeleportDetectDist = 60,   -- если персонажа "унесло" дальше этого от ожидаемой точки — считаем, что его телепортировало
+
+    -- Повторы
+    MaxRetries        = 3,     -- сколько раз пробовать заново после смерти/телепорта/ошибки
+
+    -- Безопасность трейда
+    RequirePayment     = false, -- "Требовать оплату в окне трейда" (меняется в GUI)
+    StrictPartnerCheck = true,  -- true: НЕ подтверждать, если не удалось прочитать ник собеседника из окна трейда
+    StrictItemCheck    = true,  -- true: НЕ подтверждать, если не удалось убедиться, что в моём окне именно нужный фрукт
+
+    ------------------------------------------------------------
+    -- Remote'ы (ПРОВЕРЬ через Remote Spy)
+    ------------------------------------------------------------
+    -- ReplicatedStorage.Remotes.CommF_ (RemoteFunction) — основной "командный" remote Blox Fruits.
+    --   CommF_:InvokeServer("getInventory")  -> массив таблиц предметов:
+    --       { Name = "Flame-Flame", Type = "Blox Fruit", Rarity = 1, Value = ..., Count = ... }
+    RemotesFolder     = "Remotes",
+    CommRemote        = "CommF_",
+    InventoryCommand  = "getInventory",
+
+    -- Remote трейда. В разных версиях это может быть отдельный RemoteFunction/RemoteEvent
+    -- (например "TradeFunction"/"TradeEvent") или команды через CommF_.
+    -- Если TradeRemote = nil, команды трейда шлются через CommF_ с первым аргументом-командой.
+    TradeRemote       = "TradeFunction",  -- ПРОВЕРЬ. nil => использовать CommF_
+    -- Имена команд (первый аргумент InvokeServer/FireServer). ПРОВЕРЬ.
+    TradeCommands = {
+        AddFruit = "addItem",   -- (cmd, fruitName)           положить фрукт
+        Remove   = "removeItem",-- (cmd, fruitName)           убрать фрукт
+        Accept   = "accept",    -- (cmd)                      подтвердить свою сторону
+        Confirm  = nil,         -- (cmd)  второй шаг подтверждения, если в игре он есть; nil = нет
+        Cancel   = "cancel",    -- (cmd)                      отменить/выйти из трейда
+        Request  = nil,         -- (cmd, player) запрос трейда, если трейд не открывается сам при посадке; nil = не слать
+    },
+    -- Запасной вариант: если remote не отработал, жать кнопки в окне трейда (через firesignal/getconnections)
+    UseGuiButtonsFallback = true,
+
+    ------------------------------------------------------------
+    -- Окно трейда в PlayerGui (ПРОВЕРЬ через Dex)
+    ------------------------------------------------------------
+    TradeGui = {
+        -- Имена фреймов окна трейда (ищем любой видимый GuiObject с таким именем в PlayerGui)
+        WindowNames    = { "Trade", "TradeFrame", "TradeWindow", "Trading" },
+        -- Контейнеры "моя сторона" / "его сторона" внутри окна
+        MySideNames    = { "Me", "MyOffer", "YourOffer", "Left", "Player1", "LocalOffer" },
+        TheirSideNames = { "Them", "TheirOffer", "Other", "Right", "Player2", "OtherOffer" },
+        -- Где написан ник собеседника (TextLabel)
+        PartnerLabelNames = { "OtherName", "PartnerName", "TheirName", "Opponent", "Title", "PlayerName" },
+        -- Кнопки (для запасного варианта)
+        AcceptButtonNames = { "Accept", "AcceptButton", "Confirm", "Ready" },
+        CancelButtonNames = { "Cancel", "CancelButton", "Decline", "Close", "Leave" },
+        -- Текст, который означает пустой слот/деньги = 0
+        EmptyTexts = { "", "0", "$0", "0$", "empty", "Empty" },
+    },
+
+    ------------------------------------------------------------
+    -- Инвентарь
+    ------------------------------------------------------------
+    FruitTypes = { ["Blox Fruit"] = true, ["Fruit"] = true }, -- значения поля Type у фруктов
+
+    ------------------------------------------------------------
+    -- Торговые столы (ПРОВЕРЬ через Dex)
+    ------------------------------------------------------------
+    Tables = {
+        -- Явные пути к папкам со столами (ищутся от Workspace). Если найдена — используется в первую очередь.
+        FolderPaths = {
+            { "Map", "TradeTables" },
+            { "TradeTables" },
+            { "Map", "Cafe", "TradeTables" },
+        },
+        -- Ключевые слова в именах моделей-предков сиденья (регистр не важен)
+        NameKeywords = { "trade", "trading" },
+        -- Ключевые слова в ProximityPrompt (ActionText/ObjectText)
+        PromptKeywords = { "trade", "trading" },
+        -- Максимальное расстояние между сиденьями одного стола
+        SeatsMaxGap = 16,
+        -- Радиус поиска сидений вокруг запасной координаты
+        FallbackSearchRadius = 25,
+    },
+    -- Запасные координаты столов (если авто-поиск ничего не нашёл). ЗАПОЛНИ под свой сервер/море.
+    -- Чтобы узнать координату: встань у стола и выполни в консоли
+    --   print(game.Players.LocalPlayer.Character.HumanoidRootPart.Position)
+    FallbackTablePositions = {
+        -- Vector3.new(0, 0, 0),
+    },
+
+    ------------------------------------------------------------
+    -- Цвета GUI
+    ------------------------------------------------------------
+    Colors = {
+        Background = Color3.fromRGB(24, 25, 30),
+        Panel      = Color3.fromRGB(33, 35, 42),
+        TitleBar   = Color3.fromRGB(18, 19, 23),
+        Accent     = Color3.fromRGB(88, 101, 242),
+        Text       = Color3.fromRGB(230, 232, 240),
+        SubText    = Color3.fromRGB(150, 155, 170),
+        Good       = Color3.fromRGB(67, 181, 129),
+        Bad        = Color3.fromRGB(237, 66, 69),
+        Warn       = Color3.fromRGB(250, 166, 26),
+        Selected   = Color3.fromRGB(60, 70, 160),
+        Input      = Color3.fromRGB(42, 44, 53),
+    },
+    LogMaxLines = 60,
+}
+
+----------------------------------------------------------------
+-- 2. СЕРВИСЫ
+----------------------------------------------------------------
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService      = game:GetService("TweenService")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local CoreGui           = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+----------------------------------------------------------------
+-- 3. СОСТОЯНИЕ
+----------------------------------------------------------------
+local State = {
+    IDLE       = "IDLE",
+    GOTO_TABLE = "GOTO_TABLE",
+    WAIT_BUYER = "WAIT_BUYER",
+    TRADING    = "TRADING",
+    DONE       = "DONE",
+    ERROR      = "ERROR",
+}
+
+local Runtime = {
+    state         = State.IDLE,
+    running       = false,
+    stopRequested = false,
+    runId         = 0,          -- растёт при каждом Старт/Стоп, старые циклы по нему понимают, что пора выйти
+    fruit         = nil,        -- имя выбранного фрукта
+    buyer         = nil,        -- объект Player покупателя
+    waitPerTable  = CONFIG.WaitPerTable,
+    requirePayment = CONFIG.RequirePayment,
+    currentTable  = nil,        -- { id, seats = {Seat,...}, position = Vector3, model = Instance? }
+    mySeat        = nil,
+    visited       = {},         -- id стола -> true (обход по кругу)
+    attempts      = 0,
+    lastError     = nil,
+    fruitCountBefore = 0,
+}
+
+local Connections = {}     -- все подключения скрипта, отключаются в destroy()
+local UI = {}              -- ссылки на элементы GUI
+local selectedFruit = nil
+
+-- Специальные "ошибки"-маркеры
+local STOP_SIGNAL = { tag = "STOP" }               -- нажали Стоп
+local function RetryError(msg) return { tag = "RETRY", msg = msg } end   -- можно повторить (смерть/телепорт)
+local function FatalError(msg) return { tag = "FATAL", msg = msg } end   -- повторять бессмысленно
+
+----------------------------------------------------------------
+-- 4. ЛОГ И СТАТУС
+----------------------------------------------------------------
+local logLines = {}
+
+local function timestamp()
+    return os.date("%H:%M:%S")
+end
+
+local function refreshLogUI()
+    if not UI.LogList then return end
+    pcall(function()
+        for _, child in ipairs(UI.LogList:GetChildren()) do
+            if child:IsA("TextLabel") then child:Destroy() end
+        end
+        for i, line in ipairs(logLines) do
+            local lbl = Instance.new("TextLabel")
+            lbl.Name = "Line" .. i
+            lbl.LayoutOrder = i
+            lbl.BackgroundTransparency = 1
+            lbl.Size = UDim2.new(1, -6, 0, 0)
+            lbl.AutomaticSize = Enum.AutomaticSize.Y
+            lbl.Font = Enum.Font.Code
+            lbl.TextSize = 12
+            lbl.TextWrapped = true
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextColor3 = line.color or CONFIG.Colors.SubText
+            lbl.Text = line.text
+            lbl.Parent = UI.LogList
+        end
+        task.defer(function()
+            pcall(function()
+                UI.LogList.CanvasPosition = Vector2.new(0, math.max(0, UI.LogList.AbsoluteCanvasSize.Y))
+            end)
+        end)
+    end)
+end
+
+local function log(text, color)
+    local line = "[" .. timestamp() .. "] " .. tostring(text)
+    print("[AutoFruit] " .. line)
+    table.insert(logLines, { text = line, color = color })
+    while #logLines > CONFIG.LogMaxLines do
+        table.remove(logLines, 1)
+    end
+    refreshLogUI()
+end
+
+local function logError(text)
+    warn("[AutoFruit] " .. tostring(text))
+    log("ОШИБКА: " .. tostring(text), CONFIG.Colors.Bad)
+end
+
+local function setStatus(text, color)
+    if UI.Status then
+        pcall(function()
+            UI.Status.Text = "Статус: " .. tostring(text)
+            UI.Status.TextColor3 = color or CONFIG.Colors.Text
+        end)
+    end
+end
+
+local function setState(newState)
+    Runtime.state = newState
+    if UI.StateLabel then
+        pcall(function() UI.StateLabel.Text = newState end)
+    end
+end
+
+----------------------------------------------------------------
+-- 5. ОЖИДАНИЯ С ПРОВЕРКОЙ ОСТАНОВКИ
+----------------------------------------------------------------
+-- Бросает STOP_SIGNAL, если нажали Стоп или запущен новый цикл
+local function checkStop(myRunId)
+    if Runtime.stopRequested or (myRunId and myRunId ~= Runtime.runId) then
+        error(STOP_SIGNAL, 0)
+    end
+end
+
+-- Пауза с проверкой стопа (task.wait мелкими шагами)
+local function sleep(seconds, myRunId)
+    local t0 = os.clock()
+    repeat
+        checkStop(myRunId)
+        task.wait(math.min(CONFIG.PollInterval, math.max(0.03, seconds)))
+    until os.clock() - t0 >= seconds
+    checkStop(myRunId)
+end
+
+-- Ждёт, пока cond() вернёт truthy, не дольше timeout. Возвращает результат cond() или nil.
+local function waitUntil(cond, timeout, myRunId, interval)
+    local t0 = os.clock()
+    interval = interval or CONFIG.PollInterval
+    while os.clock() - t0 < timeout do
+        checkStop(myRunId)
+        local ok, res = pcall(cond)
+        if ok and res then return res end
+        task.wait(interval)
+    end
+    checkStop(myRunId)
+    return nil
+end
+
+----------------------------------------------------------------
+-- 6. ПЕРСОНАЖ
+----------------------------------------------------------------
+local function getCharacter()
+    local char = LocalPlayer.Character
+    if not char or not char.Parent then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp or hum.Health <= 0 then return nil end
+    return char, hum, hrp
+end
+
+-- Ждём живого персонажа (после смерти/респавна)
+local function waitForCharacter(myRunId, timeout)
+    return waitUntil(function()
+        local c = getCharacter()
+        return c ~= nil
+    end, timeout or 20, myRunId)
+end
+
+local function standUp()
+    pcall(function()
+        local _, hum = getCharacter()
+        if hum then
+            if hum.SeatPart then
+                hum.Sit = false
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end)
+end
+
+----------------------------------------------------------------
+-- 7. REMOTE'Ы
+----------------------------------------------------------------
+local function getRemotesFolder()
+    return ReplicatedStorage:FindFirstChild(CONFIG.RemotesFolder)
+end
+
+local function getRemote(name)
+    if not name then return nil end
+    local folder = getRemotesFolder()
+    local r = folder and folder:FindFirstChild(name)
+    if not r then
+        -- иногда remote лежит прямо в ReplicatedStorage
+        r = ReplicatedStorage:FindFirstChild(name, true)
+    end
+    return r
+end
+
+-- Универсальный вызов remote: RemoteFunction -> InvokeServer, RemoteEvent -> FireServer
+local function callRemote(remote, ...)
+    if not remote then return false, "remote не найден" end
+    local args = table.pack(...)
+    local ok, res = pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        else
+            error("объект " .. remote:GetFullName() .. " не RemoteFunction/RemoteEvent")
+        end
+    end)
+    return ok, res
+end
+
+-- Обёртка над CommF_ (ReplicatedStorage.Remotes.CommF_)
+local function invokeComm(...)
+    return callRemote(getRemote(CONFIG.CommRemote), ...)
+end
+
+----------------------------------------------------------------
+-- 8. ИНВЕНТАРЬ
+----------------------------------------------------------------
+-- Возвращает таблицу { [имя фрукта] = количество }
+local function getFruitInventory()
+    local fruits = {}
+
+    -- Способ 1: CommF_:InvokeServer("getInventory")
+    local ok, inv = invokeComm(CONFIG.InventoryCommand)
+    if ok and type(inv) == "table" then
+        for _, item in pairs(inv) do
+            if type(item) == "table" then
+                local name = item.Name or item.name
+                local typ = item.Type or item.type
+                if name and (CONFIG.FruitTypes[typ] or (typ == nil and tostring(name):match("^(%a+)%-%1$"))) then
+                    local count = tonumber(item.Count or item.count or item.Amount) or 1
+                    fruits[name] = (fruits[name] or 0) + count
+                end
+            end
+        end
+    else
+        log("getInventory не ответил (" .. tostring(inv) .. "), пробую Backpack", CONFIG.Colors.Warn)
+    end
+
+    -- Способ 2 (запасной): физические фрукты-инструменты в Backpack/Character
+    if next(fruits) == nil then
+        local containers = { LocalPlayer:FindFirstChildOfClass("Backpack"), LocalPlayer.Character }
+        for _, cont in ipairs(containers) do
+            if cont then
+                for _, tool in ipairs(cont:GetChildren()) do
+                    if tool:IsA("Tool") and (tool.Name:lower():find("fruit") or tool.Name:match("^(%a+)%-%1$")) then
+                        fruits[tool.Name] = (fruits[tool.Name] or 0) + 1
+                    end
+                end
+            end
+        end
+    end
+
+    return fruits
+end
+
+local function getFruitCount(name)
+    local inv = getFruitInventory()
+    return inv[name] or 0
+end
+
+----------------------------------------------------------------
+-- 9. ПОИСК ПОКУПАТЕЛЯ
+----------------------------------------------------------------
+-- Возвращает player или nil, errText
+local function findPlayerByName(query)
+    query = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if query == "" then return nil, "Введите ник покупателя" end
+    local q = query:lower()
+
+    local exact, partial = {}, {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local un, dn = p.Name:lower(), p.DisplayName:lower()
+            if un == q or dn == q then
+                table.insert(exact, p)
+            elseif un:find(q, 1, true) or dn:find(q, 1, true) then
+                table.insert(partial, p)
+            end
+        end
+    end
+
+    -- Точное совпадение по Username важнее DisplayName
+    for _, p in ipairs(exact) do
+        if p.Name:lower() == q then return p end
+    end
+    if #exact == 1 then return exact[1] end
+    local list = (#exact > 1) and exact or partial
+    if #list == 1 then return list[1] end
+    if #list == 0 then return nil, "Игрок \"" .. query .. "\" не найден на сервере" end
+
+    local names = {}
+    for _, p in ipairs(list) do
+        table.insert(names, p.Name .. " (" .. p.DisplayName .. ")")
+    end
+    return nil, "Несколько совпадений, уточните ник: " .. table.concat(names, ", ")
+end
+
+local function isBuyerOnServer()
+    return Runtime.buyer ~= nil and Runtime.buyer.Parent == Players
+end
+
+----------------------------------------------------------------
+-- 10. ТОРГОВЫЕ СТОЛЫ
+----------------------------------------------------------------
+local function lowerHasAny(str, keywords)
+    str = tostring(str or ""):lower()
+    for _, k in ipairs(keywords) do
+        if str:find(k:lower(), 1, true) then return true end
+    end
+    return false
+end
+
+local function isSeat(inst)
+    return inst:IsA("Seat") or inst:IsA("VehicleSeat")
+end
+
+-- Ищет ближайшего предка-модель, у которого имя содержит ключевое слово
+local function findTableAncestor(inst)
+    local cur = inst.Parent
+    while cur and cur ~= workspace do
+        if lowerHasAny(cur.Name, CONFIG.Tables.NameKeywords) then return cur end
+        cur = cur.Parent
+    end
+    return nil
+end
+
+-- Есть ли рядом с сиденьем ProximityPrompt про трейд
+local function hasTradePrompt(seat)
+    local parent = seat.Parent
+    if not parent then return false end
+    for _, d in ipairs(parent:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            if lowerHasAny(d.ActionText, CONFIG.Tables.PromptKeywords)
+                or lowerHasAny(d.ObjectText, CONFIG.Tables.PromptKeywords)
+                or lowerHasAny(d.Name, CONFIG.Tables.PromptKeywords) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Группирует сиденья в столы: сиденья одного предка или стоящие рядом
+local function groupSeats(seats, keyFn)
+    local groups = {}
+    local byKey = {}
+    for _, seat in ipairs(seats) do
+        local key = keyFn(seat)
+        local g = key and byKey[key]
+        if not g then
+            -- ищем близкую группу по расстоянию
+            for _, other in ipairs(groups) do
+                if (other.position - seat.Position).Magnitude <= CONFIG.Tables.SeatsMaxGap and #other.seats < 2 and not key then
+                    g = other
+                    break
+                end
+            end
+        end
+        if not g then
+            g = { seats = {}, position = seat.Position, model = key }
+            table.insert(groups, g)
+            if key then byKey[key] = g end
+        end
+        table.insert(g.seats, seat)
+        -- центр стола = среднее сидений
+        local sum = Vector3.zero
+        for _, s in ipairs(g.seats) do sum += s.Position end
+        g.position = sum / #g.seats
+    end
+    return groups
+end
+
+local function makeTableId(t)
+    -- id стабилен между пересканированиями: округлённая позиция
+    local p = t.position
+    return string.format("%d_%d_%d", math.floor(p.X / 4 + 0.5), math.floor(p.Y / 4 + 0.5), math.floor(p.Z / 4 + 0.5))
+end
+
+--[[
+    getTradeTables()
+    Возвращает список столов: { { id, seats = {Seat, Seat}, position = Vector3, model = Instance|nil, fallback = bool } }
+    Порядок поиска:
+      1) явные папки из CONFIG.Tables.FolderPaths;
+      2) все Seat/VehicleSeat, у которых предок называется *trade* или рядом ProximityPrompt про трейд;
+      3) запасные координаты CONFIG.FallbackTablePositions (сиденья ищутся рядом после прилёта).
+]]
+local function getTradeTables()
+    local result = {}
+
+    -- 1) Явные папки
+    for _, path in ipairs(CONFIG.Tables.FolderPaths) do
+        local node = workspace
+        for _, part in ipairs(path) do
+            node = node and node:FindFirstChild(part)
+        end
+        if node then
+            local seats = {}
+            for _, d in ipairs(node:GetDescendants()) do
+                if isSeat(d) then table.insert(seats, d) end
+            end
+            if #seats > 0 then
+                local groups = groupSeats(seats, function(seat)
+                    -- стол = прямой потомок папки, в котором лежит сиденье
+                    local cur = seat
+                    while cur.Parent and cur.Parent ~= node do cur = cur.Parent end
+                    return cur
+                end)
+                for _, g in ipairs(groups) do table.insert(result, g) end
+            end
+        end
+    end
+
+    -- 2) Авто-поиск
+    if #result == 0 then
+        local seats = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if isSeat(d) then
+                local anc = findTableAncestor(d)
+                if anc or hasTradePrompt(d) then
+                    table.insert(seats, d)
+                end
+            end
+        end
+        if #seats > 0 then
+            local groups = groupSeats(seats, function(seat)
+                return findTableAncestor(seat) or seat.Parent
+            end)
+            for _, g in ipairs(groups) do table.insert(result, g) end
+        end
+    end
+
+    -- Оставляем только столы, у которых хотя бы 2 сиденья (на одно садимся мы, на другое покупатель)
+    local filtered = {}
+    for _, t in ipairs(result) do
+        if #t.seats >= 2 then
+            t.id = makeTableId(t)
+            table.insert(filtered, t)
+        end
+    end
+
+    -- 3) Запасные координаты (только если не нашли ничего)
+    if #filtered == 0 then
+        for _, pos in ipairs(CONFIG.FallbackTablePositions) do
+            local t = { seats = {}, position = pos, fallback = true }
+            t.id = makeTableId(t)
+            table.insert(filtered, t)
+        end
+    end
+
+    return filtered
+end
+
+-- После прилёта к запасной координате ищем реальные сиденья вокруг
+local function resolveSeatsNear(position)
+    local seats = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if isSeat(d) and (d.Position - position).Magnitude <= CONFIG.Tables.FallbackSearchRadius then
+            table.insert(seats, d)
+        end
+    end
+    table.sort(seats, function(a, b)
+        return (a.Position - position).Magnitude < (b.Position - position).Magnitude
+    end)
+    local out = {}
+    for i = 1, math.min(2, #seats) do out[i] = seats[i] end
+    return out
+end
+
+local function isTableFree(t)
+    if t.fallback and #t.seats == 0 then return true end -- не знаем, проверим на месте
+    for _, s in ipairs(t.seats) do
+        if s.Parent == nil or s.Occupant ~= nil then return false end
+    end
+    return true
+end
+
+-- Выбирает ближайший свободный стол, на котором ещё не были в этом круге
+local function pickNextTable()
+    local tables = getTradeTables()
+    if #tables == 0 then return nil, "Торговые столы не найдены. Заполни CONFIG.Tables или FallbackTablePositions" end
+
+    local _, _, hrp = getCharacter()
+    local myPos = hrp and hrp.Position or Vector3.zero
+
+    local function collect()
+        local cands = {}
+        for _, t in ipairs(tables) do
+            if not Runtime.visited[t.id] and isTableFree(t) then
+                table.insert(cands, t)
+            end
+        end
+        table.sort(cands, function(a, b)
+            return (a.position - myPos).Magnitude < (b.position - myPos).Magnitude
+        end)
+        return cands
+    end
+
+    local cands = collect()
+    if #cands == 0 then
+        -- Все обойдены (или заняты): начинаем новый круг
+        log("Все столы обойдены, начинаю новый круг", CONFIG.Colors.SubText)
+        Runtime.visited = {}
+        if Runtime.currentTable then
+            Runtime.visited[Runtime.currentTable.id] = true -- не садиться сразу на тот же
+        end
+        cands = collect()
+        if #cands == 0 then
+            Runtime.visited = {}
+            cands = collect()
+        end
+    end
+    if #cands == 0 then return nil, "Нет свободных столов (все заняты)" end
+    return cands[1]
+end
+
+----------------------------------------------------------------
+-- 11. ПЕРЕМЕЩЕНИЕ
+----------------------------------------------------------------
+local noclipConn = nil
+
+local function setNoclip(enabled)
+    if noclipConn then
+        noclipConn:Disconnect()
+        noclipConn = nil
+    end
+    if enabled then
+        noclipConn = RunService.Stepped:Connect(function()
+            local char = LocalPlayer.Character
+            if not char then return end
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end)
+    end
+end
+
+-- Ожидание прогрузки области вокруг точки (StreamingEnabled)
+local function waitForStreaming(position, myRunId)
+    if workspace.StreamingEnabled then
+        pcall(function()
+            LocalPlayer:RequestStreamAroundAsync(position, CONFIG.StreamTimeout)
+        end)
+    end
+    checkStop(myRunId)
+end
+
+--[[
+    Плавный полёт к точке отрезками по CONFIG.SegmentLength.
+    Между отрезками проверяет: стоп, смерть, телепорт.
+]]
+local function flyTo(targetPos, myRunId)
+    local char, hum, hrp = getCharacter()
+    if not char then error(RetryError("Персонаж не найден (умер?)"), 0) end
+
+    standUp()
+    setNoclip(true)
+
+    local activeTween = nil
+    local okFly, errFly = pcall(function()
+        local startChar = char
+        while true do
+            checkStop(myRunId)
+            local c, h, root = getCharacter()
+            if not c or c ~= startChar then error(RetryError("Персонаж умер во время полёта"), 0) end
+
+            local from = root.Position
+            local delta = targetPos - from
+            local dist = delta.Magnitude
+            if dist < 3 then break end
+
+            local stepLen = math.min(dist, CONFIG.SegmentLength)
+            local stepTarget = from + delta.Unit * stepLen
+            local duration = stepLen / CONFIG.FlySpeed
+
+            -- подгружаем область впереди
+            if workspace.StreamingEnabled then
+                task.spawn(function()
+                    pcall(function() LocalPlayer:RequestStreamAroundAsync(stepTarget, 2) end)
+                end)
+            end
+
+            root.AssemblyLinearVelocity = Vector3.zero
+            local look = (Vector3.new(targetPos.X, from.Y, targetPos.Z) - from)
+            local cf = (look.Magnitude > 0.1) and CFrame.lookAt(stepTarget, stepTarget + look.Unit) or CFrame.new(stepTarget)
+            activeTween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = cf })
+            activeTween:Play()
+
+            local t0 = os.clock()
+            while activeTween.PlaybackState == Enum.PlaybackState.Playing do
+                checkStop(myRunId)
+                if not root.Parent or h.Health <= 0 then
+                    error(RetryError("Персонаж умер во время полёта"), 0)
+                end
+                root.AssemblyLinearVelocity = Vector3.zero
+                if os.clock() - t0 > duration + 3 then break end
+                task.wait(0.03)
+            end
+
+            -- проверка телепорта: после отрезка мы должны быть рядом с stepTarget
+            if (root.Position - stepTarget).Magnitude > CONFIG.TeleportDetectDist then
+                error(RetryError("Персонажа телепортировало во время полёта"), 0)
+            end
+            task.wait(CONFIG.SegmentPause)
+        end
+    end)
+
+    if activeTween then pcall(function() activeTween:Cancel() end) end
+    setNoclip(false)
+    if not okFly then error(errFly, 0) end
+end
+
+-- Попытка сесть на конкретное сиденье. Возвращает true, если сели.
+local function sitOnSeat(seat, myRunId)
+    local char, hum, hrp = getCharacter()
+    if not char then error(RetryError("Персонаж не найден"), 0) end
+    if seat.Occupant and seat.Occupant ~= hum then return false end
+
+    local function seated()
+        local _, h = getCharacter()
+        return h and h.SeatPart == seat
+    end
+
+    -- Подлетаем вплотную
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = seat.CFrame * CFrame.new(0, 2.5, 0)
+    end)
+    task.wait(0.15)
+    if seated() then return true end
+
+    -- Способ 1: ProximityPrompt у сиденья (если есть)
+    if type(fireproximityprompt) == "function" then
+        for _, d in ipairs((seat.Parent or seat):GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled then
+                local pp = d.Parent
+                local near = pp and pp:IsA("BasePart") and (pp.Position - seat.Position).Magnitude < 6
+                if near or d.Parent == seat then
+                    pcall(fireproximityprompt, d)
+                    if waitUntil(seated, 1.5, myRunId) then return true end
+                end
+            end
+        end
+    end
+
+    -- Способ 2: Seat:Sit(humanoid)
+    pcall(function() seat:Sit(hum) end)
+    if waitUntil(seated, 1, myRunId) then return true end
+
+    -- Способ 3: firetouchinterest (сиденье сажает при касании)
+    if type(firetouchinterest) == "function" then
+        pcall(function()
+            firetouchinterest(hrp, seat, 0)
+            task.wait(0.05)
+            firetouchinterest(hrp, seat, 1)
+        end)
+        if waitUntil(seated, 1, myRunId) then return true end
+    end
+
+    -- Способ 4: просто опуститься на сиденье
+    pcall(function()
+        hum.Sit = false
+        hrp.CFrame = seat.CFrame * CFrame.new(0, 1.5, 0)
+    end)
+    return waitUntil(seated, CONFIG.SitTimeout, myRunId) and true or false
+end
+
+----------------------------------------------------------------
+-- 12. ОКНО ТРЕЙДА (чтение GUI)
+----------------------------------------------------------------
+local function findChildByNames(root, names, className)
+    if not root then return nil end
+    for _, d in ipairs(root:GetDescendants()) do
+        for _, n in ipairs(names) do
+            if d.Name == n and (not className or d:IsA(className)) then
+                return d
+            end
+        end
+    end
+    return nil
+end
+
+local function isGuiVisible(obj)
+    local cur = obj
+    while cur and cur:IsA("GuiObject") do
+        if not cur.Visible then return false end
+        cur = cur.Parent
+    end
+    if cur and cur:IsA("ScreenGui") and not cur.Enabled then return false end
+    return true
+end
+
+-- Ищет открытое окно трейда в PlayerGui
+local function getTradeWindow()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("GuiObject") then
+            for _, n in ipairs(CONFIG.TradeGui.WindowNames) do
+                if d.Name == n and isGuiVisible(d) then
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function isTradeOpen()
+    return getTradeWindow() ~= nil
+end
+
+-- Собирает непустые тексты из контейнера
+local function collectTexts(container)
+    local texts = {}
+    if not container then return texts end
+    for _, d in ipairs(container:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton")) and isGuiVisible(d) then
+            local t = tostring(d.Text or "")
+            local isEmpty = false
+            for _, e in ipairs(CONFIG.TradeGui.EmptyTexts) do
+                if t == e then isEmpty = true break end
+            end
+            if not isEmpty then table.insert(texts, t) end
+        end
+        -- Предмет может быть картинкой без подписи: учитываем видимые ImageLabel с Image
+        if d:IsA("ImageLabel") and d.Image ~= "" and isGuiVisible(d) and d.Name:lower():find("item") then
+            table.insert(texts, "<img:" .. d.Name .. ">")
+        end
+    end
+    return texts
+end
+
+-- Пытается прочитать ник собеседника из окна трейда
+local function readTradePartnerName(win)
+    -- 1) по явному лейблу
+    local lbl = findChildByNames(win, CONFIG.TradeGui.PartnerLabelNames)
+    local candidates = {}
+    if lbl and (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then
+        table.insert(candidates, lbl.Text)
+    end
+    -- 2) любые тексты окна, в которых встречается имя игрока с сервера
+    for _, d in ipairs(win:GetDescendants()) do
+        if d:IsA("TextLabel") and isGuiVisible(d) then
+            table.insert(candidates, d.Text)
+        end
+    end
+    -- Возвращаем всех игроков (кроме себя), чьё Name/DisplayName встречается в текстах
+    local found = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            for _, txt in ipairs(candidates) do
+                local tl = tostring(txt):lower()
+                if tl:find(p.Name:lower(), 1, true) or (#p.DisplayName >= 3 and tl:find(p.DisplayName:lower(), 1, true)) then
+                    found[p] = true
+                    break
+                end
+            end
+        end
+    end
+    local list = {}
+    for p in pairs(found) do table.insert(list, p) end
+    return list
+end
+
+--[[
+    readTradeState() -> {
+        open        = bool,
+        partners    = {Player,...}   -- кто упомянут в окне (в норме ровно один)
+        myTexts     = {string,...}   -- тексты моей стороны
+        theirTexts  = {string,...}   -- тексты стороны покупателя
+        mySideFound, theirSideFound = bool
+    }
+]]
+local function readTradeState()
+    local st = { open = false, partners = {}, myTexts = {}, theirTexts = {}, mySideFound = false, theirSideFound = false }
+    local win = getTradeWindow()
+    if not win then return st end
+    st.open = true
+    st.partners = readTradePartnerName(win)
+    local mySide = findChildByNames(win, CONFIG.TradeGui.MySideNames)
+    local theirSide = findChildByNames(win, CONFIG.TradeGui.TheirSideNames)
+    st.mySideFound = mySide ~= nil
+    st.theirSideFound = theirSide ~= nil
+    st.myTexts = collectTexts(mySide)
+    st.theirTexts = collectTexts(theirSide)
+    return st
+end
+
+-- Нажать кнопку в окне трейда (запасной вариант)
+local function clickTradeButton(names)
+    local win = getTradeWindow()
+    local btn = win and findChildByNames(win, names, "GuiButton")
+    if not btn then return false end
+    local clicked = false
+    if type(firesignal) == "function" then
+        clicked = pcall(firesignal, btn.MouseButton1Click) or clicked
+        pcall(firesignal, btn.Activated)
+    end
+    if not clicked and type(getconnections) == "function" then
+        pcall(function()
+            for _, c in ipairs(getconnections(btn.MouseButton1Click)) do
+                c:Fire()
+                clicked = true
+            end
+            for _, c in ipairs(getconnections(btn.Activated)) do
+                c:Fire()
+                clicked = true
+            end
+        end)
+    end
+    return clicked
+end
+
+----------------------------------------------------------------
+-- 13. TradeAPI — ОДНО МЕСТО ДЛЯ ВСЕХ ВЫЗОВОВ ТРЕЙДА
+----------------------------------------------------------------
+local TradeAPI = {}
+
+local function tradeRemote()
+    if CONFIG.TradeRemote then
+        local r = getRemote(CONFIG.TradeRemote)
+        if r then return r end
+    end
+    return getRemote(CONFIG.CommRemote)
+end
+
+local function tradeCall(cmd, ...)
+    if not cmd then return false, "команда не задана" end
+    local ok, res = callRemote(tradeRemote(), cmd, ...)
+    if not ok then
+        log("Trade remote '" .. tostring(cmd) .. "' ошибка: " .. tostring(res), CONFIG.Colors.Warn)
+    end
+    return ok, res
+end
+
+function TradeAPI.request(player)
+    if not CONFIG.TradeCommands.Request then return false end
+    return tradeCall(CONFIG.TradeCommands.Request, player)
+end
+
+function TradeAPI.addFruit(fruitName)
+    return tradeCall(CONFIG.TradeCommands.AddFruit, fruitName)
+end
+
+function TradeAPI.removeFruit(fruitName)
+    return tradeCall(CONFIG.TradeCommands.Remove, fruitName)
+end
+
+function TradeAPI.accept()
+    local ok = tradeCall(CONFIG.TradeCommands.Accept)
+    if CONFIG.UseGuiButtonsFallback then
+        clickTradeButton(CONFIG.TradeGui.AcceptButtonNames)
+    end
+    if CONFIG.TradeCommands.Confirm then
+        task.wait(0.3)
+        tradeCall(CONFIG.TradeCommands.Confirm)
+    end
+    return ok
+end
+
+function TradeAPI.cancel()
+    local ok = tradeCall(CONFIG.TradeCommands.Cancel)
+    if CONFIG.UseGuiButtonsFallback and isTradeOpen() then
+        clickTradeButton(CONFIG.TradeGui.CancelButtonNames)
+    end
+    return ok
+end
+
+----------------------------------------------------------------
+-- 14. ПРОВЕРКИ БЕЗОПАСНОСТИ ТРЕЙДА
+----------------------------------------------------------------
+-- Совпадает ли собеседник с покупателем? Возвращает "ok" | "mismatch" | "unknown"
+local function verifyPartner(st)
+    if #st.partners == 0 then return "unknown" end
+    if #st.partners > 1 then
+        -- несколько ников в окне: ок, только если среди них покупатель и больше никто, кроме него
+        for _, p in ipairs(st.partners) do
+            if p ~= Runtime.buyer then return "mismatch" end
+        end
+    end
+    return (st.partners[1] == Runtime.buyer) and "ok" or "mismatch"
+end
+
+-- Кто сидит на другом сиденье нашего стола
+local function getTablePartnerBySeat()
+    local t = Runtime.currentTable
+    if not t then return nil end
+    for _, s in ipairs(t.seats) do
+        if s ~= Runtime.mySeat and s.Occupant then
+            local ch = s.Occupant.Parent
+            return Players:GetPlayerFromCharacter(ch)
+        end
+    end
+    return nil
+end
+
+-- Есть ли наш фрукт в моей стороне окна
+local function myOfferHasFruit(st)
+    local fruit = Runtime.fruit:lower()
+    local short = fruit:match("^(%a+)%-") or fruit -- "Flame-Flame" -> "flame"
+    for _, t in ipairs(st.myTexts) do
+        local tl = t:lower()
+        if tl:find(fruit, 1, true) or tl:find(short, 1, true) then return true end
+    end
+    return false
+end
+
+-- Есть ли "лишнее" в моей стороне (другие фрукты/предметы)
+local function myOfferHasExtra(st)
+    local fruit = Runtime.fruit:lower()
+    local short = fruit:match("^(%a+)%-") or fruit
+    local inv = getFruitInventory()
+    for name in pairs(inv) do
+        local n = name:lower()
+        local s = n:match("^(%a+)%-") or n
+        if n ~= fruit and s ~= short then
+            for _, t in ipairs(st.myTexts) do
+                if t:lower():find(n, 1, true) then return true, name end
+            end
+        end
+    end
+    return false
+end
+
+-- Положил ли покупатель что-то в окно
+local function theirOfferNonEmpty(st)
+    return #st.theirTexts > 0
+end
+
+----------------------------------------------------------------
+-- 15. МАШИНА СОСТОЯНИЙ
+----------------------------------------------------------------
+local Handlers = {}
+
+-- GOTO_TABLE: выбрать стол, долететь, сесть
+Handlers[State.GOTO_TABLE] = function(myRunId)
+    if not isBuyerOnServer() then error(FatalError("Покупатель вышел с сервера"), 0) end
+    if not waitForCharacter(myRunId, 20) then error(RetryError("Персонаж не появился"), 0) end
+
+    standUp()
+    local t, err = pickNextTable()
+    if not t then error(FatalError(err), 0) end
+
+    Runtime.currentTable = t
+    Runtime.visited[t.id] = true
+    setStatus("Лечу к столу " .. t.id, CONFIG.Colors.Accent)
+    log("Лечу к столу " .. t.id .. (t.fallback and " (запасная координата)" or ""))
+
+    waitForStreaming(t.position, myRunId)
+    flyTo(t.position + Vector3.new(0, CONFIG.FlyHeightOffset, 0), myRunId)
+
+    -- Ждём, пока сиденья прогрузятся (стриминг) / найдём их для запасных координат
+    if t.fallback or #t.seats == 0 then
+        local seats = waitUntil(function()
+            local s = resolveSeatsNear(t.position)
+            return (#s >= 2) and s or nil
+        end, CONFIG.StreamTimeout, myRunId)
+        if not seats then
+            log("У стола " .. t.id .. " не найдено сидений, следующий", CONFIG.Colors.Warn)
+            return State.GOTO_TABLE
+        end
+        t.seats = seats
+    else
+        local loaded = waitUntil(function()
+            for _, s in ipairs(t.seats) do
+                if not s.Parent then return false end
+            end
+            return true
+        end, CONFIG.StreamTimeout, myRunId)
+        if not loaded then
+            log("Стол " .. t.id .. " не прогрузился, следующий", CONFIG.Colors.Warn)
+            return State.GOTO_TABLE
+        end
+    end
+
+    -- Стол заняли, пока летели?
+    local freeSeat = nil
+    local otherBusyByStranger = false
+    for _, s in ipairs(t.seats) do
+        if s.Occupant == nil then
+            freeSeat = freeSeat or s
+        else
+            local p = Players:GetPlayerFromCharacter(s.Occupant.Parent)
+            if p ~= Runtime.buyer then otherBusyByStranger = true end
+        end
+    end
+    if not freeSeat or otherBusyByStranger then
+        log("Стол " .. t.id .. " занят, ищу другой", CONFIG.Colors.Warn)
+        return State.GOTO_TABLE
+    end
+
+    if not sitOnSeat(freeSeat, myRunId) then
+        log("Не удалось сесть за стол " .. t.id .. ", ищу другой", CONFIG.Colors.Warn)
+        return State.GOTO_TABLE
+    end
+
+    Runtime.mySeat = freeSeat
+    log("Сел за стол " .. t.id, CONFIG.Colors.Good)
+    return State.WAIT_BUYER
+end
+
+-- WAIT_BUYER: ждать покупателя за этим столом
+Handlers[State.WAIT_BUYER] = function(myRunId)
+    local t0 = os.clock()
+    local limit = Runtime.waitPerTable
+    while os.clock() - t0 < limit do
+        checkStop(myRunId)
+
+        if not isBuyerOnServer() then error(FatalError("Покупатель вышел с сервера"), 0) end
+
+        local char, hum = getCharacter()
+        if not char then error(RetryError("Персонаж умер во время ожидания"), 0) end
+        if hum.SeatPart ~= Runtime.mySeat then
+            error(RetryError("Меня подняли со стола (телепорт/толчок)"), 0)
+        end
+
+        local left = math.ceil(limit - (os.clock() - t0))
+        setStatus(("Жду %s за столом %s (%d c)"):format(Runtime.buyer.Name, Runtime.currentTable.id, left), CONFIG.Colors.Accent)
+
+        local partner = getTablePartnerBySeat()
+        if partner == Runtime.buyer then
+            log("Покупатель " .. partner.Name .. " сел за стол", CONFIG.Colors.Good)
+            return State.TRADING
+        elseif partner ~= nil then
+            -- Чужой сел за наш стол: если открылся трейд с ним — отменяем и уходим
+            log("За стол сел посторонний: " .. partner.Name .. ", ухожу", CONFIG.Colors.Warn)
+            if isTradeOpen() then TradeAPI.cancel() end
+            standUp()
+            return State.GOTO_TABLE
+        end
+
+        -- Окно трейда открылось без покупателя за столом — подозрительно, закрываем
+        if isTradeOpen() then
+            local st = readTradeState()
+            if verifyPartner(st) == "mismatch" then
+                log("Открылся трейд не с покупателем — отменяю", CONFIG.Colors.Bad)
+                TradeAPI.cancel()
+            end
+        end
+
+        task.wait(CONFIG.PollInterval)
+    end
+
+    log("Покупатель не сел за " .. limit .. " c, меняю стол", CONFIG.Colors.Warn)
+    standUp()
+    return State.GOTO_TABLE
+end
+
+-- TRADING: открыть трейд, положить фрукт, проверить, подтвердить
+Handlers[State.TRADING] = function(myRunId)
+    local tradeStart = os.clock()
+    Runtime.fruitCountBefore = getFruitCount(Runtime.fruit)
+    if Runtime.fruitCountBefore <= 0 then
+        error(FatalError("Фрукта " .. Runtime.fruit .. " больше нет в инвентаре"), 0)
+    end
+
+    local function abort(reason, nextState)
+        log(reason, CONFIG.Colors.Bad)
+        pcall(TradeAPI.cancel)
+        standUp()
+        return nextState or State.GOTO_TABLE
+    end
+
+    -- Покупатель всё ещё за столом?
+    local function buyerStillSeated()
+        return getTablePartnerBySeat() == Runtime.buyer
+    end
+
+    -- 1) Открыть трейд (в Blox Fruits обычно открывается сам, когда оба сели)
+    setStatus("Открываю трейд с " .. Runtime.buyer.Name, CONFIG.Colors.Accent)
+    if not isTradeOpen() then
+        TradeAPI.request(Runtime.buyer)
+    end
+    local opened = waitUntil(function()
+        if not buyerStillSeated() then return "left" end
+        return isTradeOpen() and "open" or nil
+    end, CONFIG.TradeOpenTimeout, myRunId)
+    if opened ~= "open" then
+        return abort(opened == "left" and "Покупатель встал со стола до открытия трейда" or "Окно трейда не открылось", State.WAIT_BUYER)
+    end
+    log("Окно трейда открыто")
+
+    -- 2) Проверка собеседника
+    local st = readTradeState()
+    local pv = verifyPartner(st)
+    if pv == "mismatch" then
+        local names = {}
+        for _, p in ipairs(st.partners) do table.insert(names, p.Name) end
+        return abort("Собеседник в трейде не покупатель (" .. table.concat(names, ", ") .. ") — отмена")
+    elseif pv == "unknown" then
+        if CONFIG.StrictPartnerCheck then
+            return abort("Не удалось прочитать ник собеседника в окне трейда — отмена (StrictPartnerCheck). Проверь CONFIG.TradeGui", State.ERROR)
+        end
+        log("Ник в окне не прочитан, опираюсь на проверку сиденья", CONFIG.Colors.Warn)
+    end
+    if not buyerStillSeated() then return abort("Покупатель ушёл со стола", State.WAIT_BUYER) end
+
+    -- 3) Кладём фрукт
+    setStatus("Кладу " .. Runtime.fruit .. " в окно трейда", CONFIG.Colors.Accent)
+    TradeAPI.addFruit(Runtime.fruit)
+    local placed = waitUntil(function()
+        return myOfferHasFruit(readTradeState())
+    end, 5, myRunId)
+    if not placed then
+        if CONFIG.StrictItemCheck then
+            return abort("Не удалось убедиться, что " .. Runtime.fruit .. " лежит в окне — отмена (StrictItemCheck)", State.ERROR)
+        end
+        log("Фрукт в окне не распознан, продолжаю (StrictItemCheck выкл.)", CONFIG.Colors.Warn)
+    else
+        log("Фрукт " .. Runtime.fruit .. " в окне трейда", CONFIG.Colors.Good)
+    end
+    local extra, extraName = myOfferHasExtra(readTradeState())
+    if extra then
+        return abort("В моём окне лишний предмет (" .. tostring(extraName) .. ") — отмена")
+    end
+
+    -- 4) Сторона покупателя
+    if Runtime.requirePayment then
+        setStatus("Жду оплату от " .. Runtime.buyer.Name, CONFIG.Colors.Warn)
+        local paid = waitUntil(function()
+            if not isTradeOpen() then return "closed" end
+            if not buyerStillSeated() then return "left" end
+            return theirOfferNonEmpty(readTradeState()) and "paid" or nil
+        end, math.max(5, CONFIG.TradeTimeout - (os.clock() - tradeStart)), myRunId)
+        if paid ~= "paid" then
+            return abort("Оплата не поступила (" .. tostring(paid or "таймаут") .. ") — отмена", State.WAIT_BUYER)
+        end
+        log("Покупатель положил оплату: " .. table.concat(readTradeState().theirTexts, ", "), CONFIG.Colors.Good)
+        sleep(1.5, myRunId) -- даём содержимому устояться
+    else
+        st = readTradeState()
+        if theirOfferNonEmpty(st) then
+            return abort("Покупатель положил что-то в окно (" .. table.concat(st.theirTexts, ", ") .. "), оплата не требуется — отмена", State.WAIT_BUYER)
+        end
+    end
+
+    -- 5) Финальная проверка перед подтверждением
+    st = readTradeState()
+    if not st.open then return abort("Окно трейда закрылось до подтверждения", State.WAIT_BUYER) end
+    pv = verifyPartner(st)
+    if pv == "mismatch" or (pv == "unknown" and CONFIG.StrictPartnerCheck) then
+        return abort("Финальная проверка собеседника не пройдена — отмена")
+    end
+    if not buyerStillSeated() then return abort("Покупатель ушёл со стола", State.WAIT_BUYER) end
+    if CONFIG.StrictItemCheck and not myOfferHasFruit(st) then
+        return abort("Фрукт пропал из окна — отмена", State.ERROR)
+    end
+    local snapshotTheir = table.concat(st.theirTexts, "|")
+
+    setStatus("Подтверждаю трейд", CONFIG.Colors.Accent)
+    TradeAPI.accept()
+    log("Моя сторона подтверждена, жду покупателя")
+
+    -- 6) Ждём завершения, продолжая проверять окно
+    local result = waitUntil(function()
+        local cur = readTradeState()
+        if not cur.open then
+            return "closed"
+        end
+        local v = verifyPartner(cur)
+        if v == "mismatch" then return "mismatch" end
+        if not buyerStillSeated() then return "left" end
+        if table.concat(cur.theirTexts, "|") ~= snapshotTheir then
+            -- покупатель поменял содержимое после моего подтверждения
+            if not Runtime.requirePayment or #cur.theirTexts < #st.theirTexts then
+                return "changed"
+            end
+        end
+        if CONFIG.StrictItemCheck and not myOfferHasFruit(cur) then return "fruit_gone" end
+        return nil
+    end, math.max(5, CONFIG.TradeTimeout - (os.clock() - tradeStart)), myRunId)
+
+    if result == "mismatch" then return abort("Собеседник сменился — отмена") end
+    if result == "left" then return abort("Покупатель ушёл со стола — отмена", State.WAIT_BUYER) end
+    if result == "changed" then return abort("Покупатель изменил своё окно после подтверждения — отмена", State.WAIT_BUYER) end
+    if result == "fruit_gone" then return abort("Фрукт пропал из окна — отмена", State.ERROR) end
+    if result ~= "closed" then return abort("Таймаут трейда — отмена", State.WAIT_BUYER) end
+
+    -- 7) Окно закрылось: проверяем, что фрукт действительно ушёл
+    local gone = waitUntil(function()
+        return getFruitCount(Runtime.fruit) < Runtime.fruitCountBefore
+    end, 6, myRunId, 1)
+    if not gone then
+        log("Окно закрылось, но фрукт остался в инвентаре (трейд отменён покупателем?)", CONFIG.Colors.Warn)
+        return State.WAIT_BUYER
+    end
+    return State.DONE
+end
+
+Handlers[State.DONE] = function(myRunId)
+    setStatus("Готово! " .. Runtime.fruit .. " выдан " .. Runtime.buyer.Name, CONFIG.Colors.Good)
+    log("ВЫДАНО: " .. Runtime.fruit .. " → " .. Runtime.buyer.Name .. " (" .. Runtime.buyer.DisplayName .. ")", CONFIG.Colors.Good)
+    standUp()
+    return nil -- конец цикла → IDLE
+end
+
+Handlers[State.ERROR] = function(myRunId)
+    setStatus("Ошибка: " .. tostring(Runtime.lastError or "см. лог"), CONFIG.Colors.Bad)
+    standUp()
+    return nil
+end
+
+-- Главный цикл
+local function runMachine(myRunId)
+    Runtime.attempts = 0
+    setState(State.GOTO_TABLE)
+
+    while Runtime.running and myRunId == Runtime.runId do
+        local handler = Handlers[Runtime.state]
+        if not handler then break end
+
+        local ok, nextState = pcall(handler, myRunId)
+
+        if ok then
+            if nextState == nil then
+                break
+            end
+            if nextState == State.ERROR and Runtime.lastError == nil then
+                Runtime.lastError = "проверка безопасности не пройдена"
+            end
+            setState(nextState)
+        else
+            local err = nextState
+            if err == STOP_SIGNAL then
+                break
+            elseif type(err) == "table" and err.tag == "FATAL" then
+                Runtime.lastError = err.msg
+                logError(err.msg)
+                setState(State.ERROR)
+            else
+                -- RETRY или неожиданная ошибка Lua
+                local msg = (type(err) == "table" and err.msg) or tostring(err)
+                Runtime.attempts += 1
+                logError(msg .. " (попытка " .. Runtime.attempts .. "/" .. CONFIG.MaxRetries .. ")")
+                pcall(function() if isTradeOpen() then TradeAPI.cancel() end end)
+                if Runtime.attempts >= CONFIG.MaxRetries then
+                    Runtime.lastError = "превышено число попыток: " .. msg
+                    setState(State.ERROR)
+                else
+                    setNoclip(false)
+                    -- ждём респавна и возвращаемся к поиску стола
+                    pcall(waitForCharacter, myRunId, 30)
+                    setState(State.GOTO_TABLE)
+                end
+            end
+        end
+        task.wait()
+    end
+
+    -- Финализация
+    setNoclip(false)
+    if myRunId == Runtime.runId then
+        Runtime.running = false
+        if Runtime.state ~= State.ERROR and Runtime.state ~= State.DONE then
+            setStatus("Остановлено", CONFIG.Colors.SubText)
+        end
+        setState(State.IDLE)
+        if UI.StartBtn then pcall(function() UI.StartBtn.AutoButtonColor = true UI.StartBtn.BackgroundTransparency = 0 end) end
+    end
+end
+
+----------------------------------------------------------------
+-- 16. СТАРТ / СТОП
+----------------------------------------------------------------
+local function startWork()
+    if Runtime.running then
+        setStatus("Уже работает", CONFIG.Colors.Warn)
+        return
+    end
+
+    -- a. Проверки
+    if not selectedFruit then
+        setStatus("Выберите фрукт из списка", CONFIG.Colors.Bad)
+        return
+    end
+    if getFruitCount(selectedFruit) <= 0 then
+        setStatus("Фрукта " .. selectedFruit .. " нет в инвентаре. Обновите список", CONFIG.Colors.Bad)
+        return
+    end
+    local buyer, err = findPlayerByName(UI.BuyerBox and UI.BuyerBox.Text or "")
+    if not buyer then
+        setStatus(err, CONFIG.Colors.Bad)
+        log(err, CONFIG.Colors.Bad)
+        return
+    end
+    local waitSec = tonumber(UI.WaitBox and UI.WaitBox.Text or "")
+    if not waitSec or waitSec < 5 then
+        setStatus("Время ожидания: число от 5 секунд", CONFIG.Colors.Bad)
+        return
+    end
+    if #getTradeTables() == 0 then
+        setStatus("Торговые столы не найдены (см. CONFIG.Tables)", CONFIG.Colors.Bad)
+        return
+    end
+
+    Runtime.fruit = selectedFruit
+    Runtime.buyer = buyer
+    Runtime.waitPerTable = waitSec
+    Runtime.visited = {}
+    Runtime.currentTable = nil
+    Runtime.mySeat = nil
+    Runtime.lastError = nil
+    Runtime.stopRequested = false
+    Runtime.running = true
+    Runtime.runId += 1
+    local myRunId = Runtime.runId
+
+    log(("Старт: %s → %s (@%s), ожидание %d c, оплата: %s"):format(
+        Runtime.fruit, buyer.DisplayName, buyer.Name, waitSec, Runtime.requirePayment and "да" or "нет"), CONFIG.Colors.Accent)
+    if UI.BuyerBox then UI.BuyerBox.Text = buyer.Name end
+
+    task.spawn(function()
+        local ok, e = pcall(runMachine, myRunId)
+        if not ok and e ~= STOP_SIGNAL then
+            logError("Сбой главного цикла: " .. tostring(e))
+            Runtime.running = false
+            setState(State.IDLE)
+        end
+    end)
+end
+
+local function stopWork(silent)
+    local wasRunning = Runtime.running
+    Runtime.stopRequested = true
+    Runtime.running = false
+    Runtime.runId += 1
+    setNoclip(false)
+    pcall(function()
+        if isTradeOpen() then
+            TradeAPI.cancel()
+            log("Трейд отменён по Стоп", CONFIG.Colors.Warn)
+        end
+    end)
+    standUp()
+    Runtime.currentTable = nil
+    Runtime.mySeat = nil
+    Runtime.visited = {}
+    setState(State.IDLE)
+    if not silent then
+        setStatus("Остановлено", CONFIG.Colors.SubText)
+        if wasRunning then log("Остановлено пользователем", CONFIG.Colors.Warn) end
+    end
+end
+
+----------------------------------------------------------------
+-- 17. GUI
+----------------------------------------------------------------
+local GUI_NAME = "AutoFruitGiverGui"
+
+local function getGuiParent()
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and h then return h end
+    end
+    local ok = pcall(function() return CoreGui.Name end)
+    if ok then return CoreGui end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Удаляем старые копии GUI во всех возможных местах
+local function removeOldGuis()
+    local parents = { CoreGui, LocalPlayer:FindFirstChild("PlayerGui") }
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and h then table.insert(parents, h) end
+    end
+    for _, p in ipairs(parents) do
+        pcall(function()
+            local old = p:FindFirstChild(GUI_NAME)
+            while old do
+                old:Destroy()
+                old = p:FindFirstChild(GUI_NAME)
+            end
+        end)
+    end
+end
+
+local function corner(parent, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 6)
+    c.Parent = parent
+    return c
+end
+
+local function make(className, props, parent)
+    local inst = Instance.new(className)
+    for k, v in pairs(props) do inst[k] = v end
+    inst.Parent = parent
+    return inst
+end
+
+local function makeLabel(text, parent, order, size)
+    return make("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, size or 18),
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextColor3 = CONFIG.Colors.SubText,
+        Text = text,
+        LayoutOrder = order,
+    }, parent)
+end
+
+local function makeButton(text, parent, color, order, size)
+    local b = make("TextButton", {
+        BackgroundColor3 = color or CONFIG.Colors.Panel,
+        Size = size or UDim2.new(1, 0, 0, 30),
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = CONFIG.Colors.Text,
+        Text = text,
+        AutoButtonColor = true,
+        LayoutOrder = order or 0,
+    }, parent)
+    corner(b, 6)
+    return b
+end
+
+local function makeBox(placeholder, parent, order, default)
+    local b = make("TextBox", {
+        BackgroundColor3 = CONFIG.Colors.Input,
+        Size = UDim2.new(1, 0, 0, 30),
+        Font = Enum.Font.Gotham,
+        TextSize = 14,
+        TextColor3 = CONFIG.Colors.Text,
+        PlaceholderText = placeholder,
+        PlaceholderColor3 = CONFIG.Colors.SubText,
+        Text = default or "",
+        ClearTextOnFocus = false,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = order,
+    }, parent)
+    corner(b, 6)
+    make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
+    return b
+end
+
+local function rebuildFruitList()
+    if not UI.FruitList then return end
+    for _, c in ipairs(UI.FruitList:GetChildren()) do
+        if c:IsA("TextButton") or (c:IsA("TextLabel") and c.Name == "Empty") then c:Destroy() end
+    end
+
+    local ok, inv = pcall(getFruitInventory)
+    if not ok then
+        logError("Чтение инвентаря: " .. tostring(inv))
+        inv = {}
+    end
+
+    local names = {}
+    for name in pairs(inv) do table.insert(names, name) end
+    table.sort(names)
+
+    if #names == 0 then
+        make("TextLabel", {
+            Name = "Empty",
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, -6, 0, 26),
+            Font = Enum.Font.Gotham,
+            TextSize = 13,
+            TextColor3 = CONFIG.Colors.SubText,
+            Text = "Фрукты не найдены",
+        }, UI.FruitList)
+        selectedFruit = nil
+        log("Инвентарь: фруктов нет", CONFIG.Colors.Warn)
+        return
+    end
+
+    if selectedFruit and not inv[selectedFruit] then selectedFruit = nil end
+
+    for i, name in ipairs(names) do
+        local btn = makeButton(("%s  x%d"):format(name, inv[name]), UI.FruitList, CONFIG.Colors.Input, i, UDim2.new(1, -6, 0, 26))
+        btn.TextXAlignment = Enum.TextXAlignment.Left
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 13
+        make("UIPadding", { PaddingLeft = UDim.new(0, 8) }, btn)
+        if name == selectedFruit then btn.BackgroundColor3 = CONFIG.Colors.Selected end
+        btn.MouseButton1Click:Connect(function()
+            if Runtime.running then
+                setStatus("Нельзя менять фрукт во время работы", CONFIG.Colors.Warn)
+                return
+            end
+            selectedFruit = name
+            for _, other in ipairs(UI.FruitList:GetChildren()) do
+                if other:IsA("TextButton") then other.BackgroundColor3 = CONFIG.Colors.Input end
+            end
+            btn.BackgroundColor3 = CONFIG.Colors.Selected
+            UI.SelectedLabel.Text = "Выбран: " .. name
+        end)
+    end
+    UI.SelectedLabel.Text = "Выбран: " .. (selectedFruit or "—")
+    log("Инвентарь обновлён: " .. #names .. " фрукт(ов)")
+end
+
+local function buildGui()
+    removeOldGuis()
+    local C = CONFIG.Colors
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = GUI_NAME
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = 999
+    if syn and type(syn.protect_gui) == "function" then
+        pcall(syn.protect_gui, gui)
+    end
+    gui.Parent = getGuiParent()
+    UI.Gui = gui
+
+    local main = make("Frame", {
+        Name = "Main",
+        BackgroundColor3 = C.Background,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0, 60, 0, 80),
+        Size = UDim2.new(0, 340, 0, 560),
+        Active = true,
+    }, gui)
+    corner(main, 10)
+    make("UIStroke", { Color = C.Accent, Thickness = 1, Transparency = 0.5 }, main)
+    UI.Main = main
+
+    -- Заголовок (за него таскаем)
+    local title = make("Frame", {
+        Name = "TitleBar",
+        BackgroundColor3 = C.TitleBar,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 34),
+        Active = true,
+    }, main)
+    corner(title, 10)
+    make("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 12, 0, 0),
+        Size = UDim2.new(1, -120, 1, 0),
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = C.Text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "Автовыдача фрукта",
+    }, title)
+    UI.StateLabel = make("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -150, 0, 0),
+        Size = UDim2.new(0, 90, 1, 0),
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = C.Accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = State.IDLE,
+    }, title)
+    local minBtn = makeButton("–", title, C.Panel, 0, UDim2.new(0, 26, 0, 22))
+    minBtn.Position = UDim2.new(1, -60, 0, 6)
+    local closeBtn = makeButton("×", title, C.Bad, 0, UDim2.new(0, 26, 0, 22))
+    closeBtn.Position = UDim2.new(1, -30, 0, 6)
+
+    -- Контент
+    local content = make("ScrollingFrame", {
+        Name = "Content",
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0, 12, 0, 42),
+        Size = UDim2.new(1, -24, 1, -50),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = C.Accent,
+    }, main)
+    make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+    UI.Content = content
+
+    makeLabel("Фрукт из инвентаря", content, 1)
+    local fruitList = make("ScrollingFrame", {
+        BackgroundColor3 = C.Panel,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 120),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = C.Accent,
+        LayoutOrder = 2,
+    }, content)
+    corner(fruitList, 6)
+    make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, fruitList)
+    make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3) }, fruitList)
+    UI.FruitList = fruitList
+
+    UI.SelectedLabel = makeLabel("Выбран: —", content, 3)
+    UI.SelectedLabel.TextColor3 = C.Text
+    UI.SelectedLabel.Font = Enum.Font.Gotham
+
+    local refreshBtn = makeButton("Обновить инвентарь", content, C.Panel, 4)
+
+    makeLabel("Ник покупателя (Username или DisplayName)", content, 5)
+    UI.BuyerBox = makeBox("например: Player123", content, 6)
+
+    makeLabel("Время ожидания на одном столе, сек", content, 7)
+    UI.WaitBox = makeBox("30", content, 8, tostring(CONFIG.WaitPerTable))
+
+    -- Переключатель оплаты
+    local payBtn = makeButton("", content, C.Panel, 9)
+    local function updatePay()
+        payBtn.Text = "Требовать оплату в окне трейда: " .. (Runtime.requirePayment and "ВКЛ" or "ВЫКЛ")
+        payBtn.TextColor3 = Runtime.requirePayment and C.Good or C.SubText
+    end
+    updatePay()
+    payBtn.TextSize = 13
+
+    -- Старт/Стоп в одной строке
+    local row = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 10 }, content)
+    local startBtn = makeButton("Старт", row, C.Good, 0, UDim2.new(0.5, -3, 1, 0))
+    local stopBtn = makeButton("Стоп", row, C.Bad, 0, UDim2.new(0.5, -3, 1, 0))
+    stopBtn.Position = UDim2.new(0.5, 3, 0, 0)
+    UI.StartBtn = startBtn
+
+    UI.Status = make("TextLabel", {
+        BackgroundColor3 = C.Panel,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextColor3 = C.Text,
+        Text = "Статус: ожидание",
+        LayoutOrder = 11,
+    }, content)
+    corner(UI.Status, 6)
+    make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }, UI.Status)
+
+    makeLabel("Лог", content, 12)
+    local logList = make("ScrollingFrame", {
+        BackgroundColor3 = C.Panel,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 140),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = C.Accent,
+        LayoutOrder = 13,
+    }, content)
+    corner(logList, 6)
+    make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, logList)
+    make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 6) }, logList)
+    UI.LogList = logList
+
+    -- Обработчики кнопок (каждый в pcall, чтобы GUI не падал)
+    refreshBtn.MouseButton1Click:Connect(function()
+        local ok, e = pcall(rebuildFruitList)
+        if not ok then logError(e) end
+    end)
+    payBtn.MouseButton1Click:Connect(function()
+        if Runtime.running then
+            setStatus("Нельзя менять во время работы", CONFIG.Colors.Warn)
+            return
+        end
+        Runtime.requirePayment = not Runtime.requirePayment
+        updatePay()
+    end)
+    startBtn.MouseButton1Click:Connect(function()
+        local ok, e = pcall(startWork)
+        if not ok then logError("Старт: " .. tostring(e)) end
+    end)
+    stopBtn.MouseButton1Click:Connect(function()
+        local ok, e = pcall(stopWork)
+        if not ok then logError("Стоп: " .. tostring(e)) end
+    end)
+
+    -- Сворачивание
+    local minimized = false
+    minBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        content.Visible = not minimized
+        main.Size = minimized and UDim2.new(0, 340, 0, 34) or UDim2.new(0, 340, 0, 560)
+        minBtn.Text = minimized and "+" or "–"
+    end)
+    closeBtn.MouseButton1Click:Connect(function()
+        if genv[GLOBAL_KEY] then pcall(genv[GLOBAL_KEY].destroy) end
+    end)
+
+    -- Перетаскивание мышью / пальцем
+    local dragging, dragStart, startPos = false, nil, nil
+    title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    table.insert(Connections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+end
+
+----------------------------------------------------------------
+-- 18. ЗАПУСК
+----------------------------------------------------------------
+local function destroy()
+    pcall(stopWork, true)
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    Connections = {}
+    setNoclip(false)
+    pcall(function() if UI.Gui then UI.Gui:Destroy() end end)
+    removeOldGuis()
+    if genv[GLOBAL_KEY] and genv[GLOBAL_KEY].destroy == destroy then
+        genv[GLOBAL_KEY] = nil
+    end
+end
+
+genv[GLOBAL_KEY] = { destroy = destroy, runtime = Runtime, config = CONFIG, TradeAPI = TradeAPI, getTradeTables = getTradeTables }
+
+local okGui, errGui = pcall(buildGui)
+if not okGui then
+    warn("[AutoFruit] Не удалось создать GUI: " .. tostring(errGui))
+    return
+end
+
+log("Скрипт загружен. Remotes: " .. (getRemotesFolder() and "найдены" or "НЕ найдены"),
+    getRemotesFolder() and CONFIG.Colors.Good or CONFIG.Colors.Bad)
+task.spawn(function()
+    local ok, e = pcall(rebuildFruitList)
+    if not ok then logError(e) end
+    local okT, tables = pcall(getTradeTables)
+    if okT then
+        log("Найдено торговых столов: " .. #tables, #tables > 0 and CONFIG.Colors.Good or CONFIG.Colors.Warn)
+    end
+end)
+
+-- Если покупатель вышел во время работы — немедленно останавливаемся
+table.insert(Connections, Players.PlayerRemoving:Connect(function(p)
+    if Runtime.running and p == Runtime.buyer then
+        log("Покупатель " .. p.Name .. " вышел с сервера", CONFIG.Colors.Bad)
+        stopWork(true)
+        setStatus("Покупатель вышел с сервера", CONFIG.Colors.Bad)
+    end
+end))
+
+--[[
+    ================================================================
+    ЧТО ПРОВЕРИТЬ ПОД ТЕКУЩУЮ ВЕРСИЮ ИГРЫ
+    ================================================================
+    1. Remote инвентаря: CONFIG.CommRemote / CONFIG.InventoryCommand.
+       Remote Spy → открой инвентарь в игре → найди InvokeServer к
+       ReplicatedStorage.Remotes.CommF_ с аргументом "getInventory".
+    2. Remote трейда: CONFIG.TradeRemote и CONFIG.TradeCommands.
+       Remote Spy → вручную положи фрукт / нажми Accept / Cancel в трейде →
+       скопируй имя remote'а и аргументы (первый аргумент = команда).
+    3. Окно трейда: CONFIG.TradeGui.* (имена фреймов, сторон, лейбла с ником, кнопок).
+       Dex → PlayerGui во время открытого трейда.
+    4. Столы: CONFIG.Tables.FolderPaths. Dex → Workspace → найди модель стола с Seat.
+       Или заполни CONFIG.FallbackTablePositions.
+    5. Тип фрукта в инвентаре: CONFIG.FruitTypes (поле Type у элементов getInventory).
+]]
