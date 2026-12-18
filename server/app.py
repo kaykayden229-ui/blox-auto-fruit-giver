@@ -489,7 +489,8 @@ def agent_poll(key: str, want: int = 0, fruits_json: str = "", place: str = "", 
         "ok": True,
         "account": acc["username"],
         "warn": warn,
-        "order": {"id": job["id"], "fruit": job["fruit"], "nick": job["nick"], "status": job["status"]} if job else None,
+        "order": {"id": job["id"], "fruit": job["fruit"], "nick": job["nick"], "status": job["status"],
+                  "mode": job.get("join_mode") or S.TO_BOT} if job else None,
     })
 
 
@@ -503,6 +504,17 @@ def agent_whoami(farm: str, user: str):
     if not acc:
         raise HTTPException(404, f"Аккаунта {user} нет в панели")
     return {"key": acc["agent_key"], "account": acc["username"]}
+
+
+@app.get("/agent/target")
+def agent_target(key: str, order: int):
+    """Для режима «бот заходит к покупателю»: на каком сервере покупатель."""
+    return logic.buyer_target(agent(key), order)
+
+
+@app.get("/agent/switch_to_bot")
+def agent_switch(key: str, order: int, reason: str = ""):
+    return {"ok": logic.switch_to_bot(agent(key), order, reason[:200])}
 
 
 @app.get("/agent/report")

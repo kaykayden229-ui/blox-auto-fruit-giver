@@ -11,6 +11,7 @@ DB_PATH = os.path.join(DATA_DIR, "autogive.db")
 
 # Статусы заказа
 AWAITING_NICK = "awaiting_nick"   # ждём ник Roblox от покупателя
+AWAITING_MODE = "awaiting_mode"   # ждём ответ: бот заходит к покупателю или покупатель к боту
 NEEDS_FRUIT = "needs_fruit"       # не поняли, какой фрукт, нужно указать в панели
 QUEUED = "queued"                 # в очереди на выдачу
 ASSIGNED = "assigned"             # взят аккаунтом, ждём покупателя в игре
@@ -18,7 +19,11 @@ TRADING = "trading"               # покупатель в игре, идёт �
 DONE = "done"
 FAILED = "failed"
 CANCELLED = "cancelled"
-ACTIVE = (AWAITING_NICK, NEEDS_FRUIT, QUEUED, ASSIGNED, TRADING)
+ACTIVE = (AWAITING_NICK, AWAITING_MODE, NEEDS_FRUIT, QUEUED, ASSIGNED, TRADING)
+
+# Кто к кому заходит
+TO_BOT = "to_bot"       # покупатель заходит на сервер бота по ссылке
+TO_BUYER = "to_buyer"   # бот заходит на сервер покупателя
 
 DEFAULT_SETTINGS = {
     "panel_password": "",
@@ -48,6 +53,24 @@ DEFAULT_SETTINGS = {
     "launch_only_with_fruit": "1",
     "autoreply_cooldown": "300",
     "agent_offline_after": "60",
+    "join_mode": "ask",          # ask | to_bot | to_buyer
+    "join_mode_default": "to_bot",
+    "msg_ask_mode": (
+        "Как тебе удобнее получить фрукт?\n"
+        "1 — бот сам зайдёт к тебе на сервер (в Roblox: Настройки → Конфиденциальность → «Кто может присоединиться ко мне» = Все)\n"
+        "2 — ты зайдёшь к боту по ссылке\n"
+        "Ответь цифрой 1 или 2."
+    ),
+    "msg_bad_mode": "Ответь, пожалуйста, цифрой: 1 — бот зайдёт к тебе, 2 — ты зайдёшь к боту.",
+    "msg_assigned_to_buyer": (
+        "Бот {account} идёт к тебе за выдачей {fruit} 🚀\n"
+        "Будь в Blox Fruits и не меняй сервер. Когда бот появится, он сядет за торговый стол: подойди и сядь напротив. "
+        "Трейд откроется сам, ничего не клади, просто прими."
+    ),
+    "msg_cant_join_buyer": (
+        "Не получается зайти к тебе на сервер (возможно, закрыты приглашения или ты не в игре). "
+        "Давай наоборот: заходи к боту по ссылке: {link}"
+    ),
     "msg_greeting": (
         "Привет! Спасибо за покупку: {fruit} 🍏\n"
         "Выдача автоматическая. Напиши одним сообщением свой ник в Roblox (Username, не отображаемое имя)."
@@ -89,8 +112,9 @@ def conn() -> sqlite3.Connection:
 
 def _migrate(c: sqlite3.Connection):
     cols = {r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
-    if "lot_id" not in cols:
-        c.execute("ALTER TABLE orders ADD COLUMN lot_id TEXT")
+    for name, ddl in [("lot_id", "TEXT"), ("join_mode", "TEXT DEFAULT ''"), ("buyer_user_id", "TEXT DEFAULT ''")]:
+        if name not in cols:
+            c.execute(f"ALTER TABLE orders ADD COLUMN {name} {ddl}")
     acols = {r[1] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
     for name, ddl in [("roblox_cookie", "TEXT DEFAULT ''"), ("roblox_user_id", "TEXT DEFAULT ''"),
                       ("autolaunch", "INTEGER DEFAULT 1")]:

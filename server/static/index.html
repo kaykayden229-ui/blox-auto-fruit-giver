@@ -307,6 +307,14 @@
       <div class="head"><h1>Настройки</h1></div>
       <div class="card">
         <h2>Выдача</h2>
+        <label class="f">Кто к кому заходит в игре</label>
+        <select id="s_join_mode">
+          <option value="ask">Спрашивать покупателя (1 — бот зайдёт к нему, 2 — он к боту)</option>
+          <option value="to_bot">Всегда покупатель заходит к боту по ссылке</option>
+          <option value="to_buyer">Всегда бот заходит к покупателю</option>
+        </select>
+        <p class="faint">Чтобы бот мог зайти к покупателю, у аккаунтов должны быть куки (вкладка «Аккаунты и склад»), а у покупателя открыты приглашения. Если зайти не вышло за 3 минуты, бот пришлёт покупателю ссылку на свой сервер. Если покупатель не ответил за 10 минут, выбирается вариант:</p>
+        <select id="s_join_mode_default"><option value="to_bot">покупатель заходит к боту</option><option value="to_buyer">бот заходит к покупателю</option></select>
         <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
         <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
         <input id="s_agent_offline_after" style="width:120px">
@@ -349,7 +357,7 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const STATUS = {
-  awaiting_nick: ["ждём ник", "warn"], needs_fruit: ["укажи фрукт", "bad"], queued: ["в очереди", "acc"],
+  awaiting_nick: ["ждём ник", "warn"], awaiting_mode: ["ждём выбор: кто к кому", "warn"], needs_fruit: ["укажи фрукт", "bad"], queued: ["в очереди", "acc"],
   assigned: ["ждёт покупателя в игре", "good"], trading: ["идёт трейд", "good"], done: ["выдано", "good"],
   failed: ["не выдано", "bad"], cancelled: ["отменён", ""],
 };
@@ -358,13 +366,15 @@ const MSG_KEYS = [
   ["msg_greeting", "Приветствие после оплаты"], ["msg_bad_nick", "Если прислали не ник"],
   ["msg_nick_not_found", "Ник не найден в Roblox"], ["msg_queued", "Ник принят, в очереди"],
   ["msg_unknown_fruit", "Ник принят, фрукт не распознан"], ["msg_assigned", "Бот готов, ссылка на сервер"],
+  ["msg_ask_mode", "Вопрос: кто к кому заходит"], ["msg_bad_mode", "Если ответил не цифрой"],
+  ["msg_assigned_to_buyer", "Бот идёт к покупателю"], ["msg_cant_join_buyer", "Не получилось зайти к покупателю"],
   ["msg_done", "Выдано"], ["msg_failed", "Не получилось выдать"],
 ];
 const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
   "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
-const TEXTS = ["launch_place_id", "launch_gap", "restart_after"];
+const TEXTS = ["launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -518,7 +528,7 @@ function renderOrders() {
       <td class="num">#${o.id}<div class="faint">${esc(dt(o.created_at))}</div></td>
       <td>${platTag(o.platform)} <span class="muted">${esc(o.buyer)}</span></td>
       <td><span class="fruit">${esc(o.fruit || "?")}</span><div class="faint" title="${esc(o.item_title)}">${esc(String(o.item_title || "").slice(0, 48))}</div></td>
-      <td>${o.nick ? esc(o.nick) : '<span class="faint">—</span>'}</td>
+      <td>${o.nick ? esc(o.nick) : '<span class="faint">—</span>'}${o.join_mode ? `<div class="faint">${o.join_mode === "to_buyer" ? "бот идёт к нему" : "он идёт к боту"}</div>` : ""}</td>
       <td>${statusChip(o.status)}${acc ? `<div class="faint">аккаунт ${esc(acc.username)}</div>` : ""}${o.error ? `<div class="faint">${esc(o.error)}</div>` : ""}
         <details class="log"><summary>журнал ▸</summary><ul>${o.history.map((h) => `<li>${esc(dt(h[0]))} ${esc(h[1])}</li>`).join("")}</ul></details></td>
       <td>${orderActions(o)}</td></tr>`;

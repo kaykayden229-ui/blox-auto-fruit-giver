@@ -80,6 +80,24 @@ def whoami(cookie: str) -> dict:
         raise
 
 
+def presence(cookie: str, user_id: str) -> dict:
+    """Где сейчас пользователь Roblox. gameId есть, только если он разрешил присоединяться к себе."""
+    url = "https://presence.roblox.com/v1/presence/users"
+    body = json.dumps({"userIds": [int(user_id)]}).encode()
+    csrf = None
+    for _ in range(2):
+        try:
+            with _request(url, cookie, body, csrf, "POST") as r:
+                data = json.loads(r.read().decode())
+            return (data.get("userPresences") or [{}])[0]
+        except urllib.error.HTTPError as e:
+            if e.code == 403 and e.headers.get("x-csrf-token") and not csrf:
+                csrf = e.headers.get("x-csrf-token")
+                continue
+            raise RuntimeError(f"Roblox ответил {e.code}") from e
+    return {}
+
+
 def auth_ticket(cookie: str) -> str:
     url = "https://auth.roblox.com/v1/authentication-ticket"
     csrf = None

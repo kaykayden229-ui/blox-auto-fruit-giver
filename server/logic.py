@@ -1,6 +1,7 @@
 """Логика заказов, общая для всех площадок (Playerok сейчас, FunPay/Bpro потом)."""
 import json
 import logging
+import re
 import urllib.request
 
 import fruits
@@ -12,8 +13,8 @@ log = logging.getLogger("autogive")
 STOP_WORDS = {"ok", "okay", "hello", "hi", "hey", "yes", "no", "thanks", "thx", "spasibo", "privet", "da", "net", "plz", "pls"}
 
 
-def roblox_lookup(nick: str) -> str | None | bool:
-    """Проверяет ник через публичный API Roblox. Возвращает точное имя, None если не найден,
+def roblox_lookup(nick: str) -> dict | None | bool:
+    """Проверяет ник через публичный API Roblox. Возвращает {'name', 'id'}, None если не найден,
     False если проверить не удалось (сеть) — тогда принимаем ник как есть."""
     try:
         body = json.dumps({"usernames": [nick], "excludeBannedUsers": True}).encode()
@@ -21,7 +22,7 @@ def roblox_lookup(nick: str) -> str | None | bool:
                                      headers={"Content-Type": "application/json", "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=8) as r:
             data = json.loads(r.read().decode()).get("data") or []
-        return data[0]["name"] if data else None
+        return {"name": data[0]["name"], "id": str(data[0]["id"])} if data else None
     except Exception as e:  # noqa: BLE001
         log.warning("Проверка ника в Roblox не удалась: %s", e)
         return False
@@ -114,7 +115,54 @@ def autoreply(platform: str, chat_id: str, text: str, o: dict | None) -> bool:
     return True
 
 
+def _mode_setting() -> str:
+    m = S.get_setting("join_mode")
+    if m == "ask" and not can_join_buyer():
+        return S.TO_BOT  # бот не может искать покупателя без куки аккаунтов
+    return m
+
+
+def can_join_buyer() -> bool:
+    return bool(S.row("SELECT id FROM accounts WHERE enabled=1 AND roblox_cookie!='' LIMIT 1"))
+
+
+def parse_mode(text: str) -> str | None:
+    t = (text or "").strip().lower()
+    if re.fullmatch(r"\W*1\W*", t) or any(w in t for w in ("зайди ко мне", "заходи ко мне", "ко мне", "ты зайди", "приходи")):
+        return S.TO_BUYER
+    if re.fullmatch(r"\W*2\W*", t) or any(w in t for w in ("я зайду", "сам зайду", "по ссылке", "ссылк", "к тебе")):
+        return S.TO_BOT
+    return None
+
+
+def set_mode(order_id: int, mode: str, notify: bool = True):
+    o = S.order(order_id)
+    if not o:
+        return
+    status = S.status_after_nick(o["fruit"]) if o["status"] == S.AWAITING_MODE else o["status"]
+    S.update_order(order_id, "Встреча: " + ("бот заходит к покупателю" if mode == S.TO_BUYER else "покупатель заходит к боту"),
+                   join_mode=mode, status=status)
+    if notify:
+        _after_ready(S.order(order_id))
+
+
+def _after_ready(o: dict):
+    if o["status"] == S.QUEUED:
+        S.send_to_buyer(o, S.template("msg_queued", nick=o["nick"], fruit=o["fruit"], position=S.queue_position(o["id"])))
+    elif o["status"] == S.NEEDS_FRUIT:
+        S.send_to_buyer(o, S.template("msg_unknown_fruit", nick=o["nick"]))
+
+
 def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
+    om = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
+               (platform, chat_id, S.AWAITING_MODE))
+    if om:
+        mode = parse_mode(text)
+        if mode:
+            set_mode(om["id"], mode)
+        elif not autoreply(platform, chat_id, text, om):
+            S.send_to_buyer(om, S.template("msg_bad_mode"))
+        return
     o = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
               (platform, chat_id, S.AWAITING_NICK))
     if not o:
@@ -126,29 +174,41 @@ def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
         if not autoreply(platform, chat_id, text, o):
             S.send_to_buyer(o, S.template("msg_bad_nick"))
         return
-    if S.get_setting("check_nick_roblox") == "1":
+    user_id = ""
+    if S.get_setting("check_nick_roblox") == "1" or _mode_setting() != S.TO_BOT:
         real = roblox_lookup(nick)
         if real is None:
             S.send_to_buyer(o, S.template("msg_nick_not_found", nick=nick))
             S.add_history(o["id"], f"Покупатель прислал ник {nick}, в Roblox такого нет")
             return
         if real:
-            nick = real
-    set_nick(o["id"], nick, notify=True)
+            nick, user_id = real["name"], real["id"]
+    set_nick(o["id"], nick, notify=True, user_id=user_id)
 
 
-def set_nick(order_id: int, nick: str, notify: bool = False):
+def set_nick(order_id: int, nick: str, notify: bool = False, user_id: str = ""):
     o = S.order(order_id)
     if not o:
         return
-    new_status = S.status_after_nick(o["fruit"]) if o["status"] in (S.AWAITING_NICK, S.NEEDS_FRUIT) else o["status"]
-    S.update_order(order_id, f"Ник покупателя: {nick}", nick=nick, status=new_status)
+    fields = {"nick": nick}
+    if user_id:
+        fields["buyer_user_id"] = user_id
+    if o["status"] in (S.AWAITING_NICK, S.NEEDS_FRUIT):
+        mode = o.get("join_mode") or ""
+        setting = _mode_setting()
+        if not mode and setting in (S.TO_BOT, S.TO_BUYER):
+            mode = setting
+            fields["join_mode"] = mode
+        fields["status"] = S.AWAITING_MODE if not mode and notify else S.status_after_nick(o["fruit"])
+        if not mode and not notify:  # ник указали в панели: встречу берём по умолчанию
+            fields["join_mode"] = S.get_setting("join_mode_default") or S.TO_BOT
+    S.update_order(order_id, f"Ник покупателя: {nick}", **fields)
     if notify:
         o = S.order(order_id)
-        if new_status == S.QUEUED:
-            S.send_to_buyer(o, S.template("msg_queued", nick=nick, fruit=o["fruit"], position=S.queue_position(order_id)))
+        if o["status"] == S.AWAITING_MODE:
+            S.send_to_buyer(o, S.template("msg_ask_mode"))
         else:
-            S.send_to_buyer(o, S.template("msg_unknown_fruit", nick=nick))
+            _after_ready(o)
 
 
 def set_fruit(order_id: int, fruit: str):
@@ -215,9 +275,66 @@ def claim(acc: dict, wait_minutes: int = 10) -> dict | None:
             break
         else:
             return None
-    S.send_to_buyer(o, S.template("msg_assigned", fruit=o["fruit"], link=join_link(acc), account=acc["username"],
-                                  nick=o["nick"], wait=wait_minutes))
+    if o.get("join_mode") == S.TO_BUYER:
+        S.send_to_buyer(o, S.template("msg_assigned_to_buyer", fruit=o["fruit"], account=acc["username"], nick=o["nick"]))
+    else:
+        S.send_to_buyer(o, S.template("msg_assigned", fruit=o["fruit"], link=join_link(acc), account=acc["username"],
+                                      nick=o["nick"], wait=wait_minutes))
     return o
+
+
+_target_cache: dict[int, tuple[float, dict]] = {}
+
+
+def buyer_target(acc: dict, order_id: int) -> dict:
+    """Где сейчас покупатель: {'state': 'found', 'place', 'job'} или state = not_in_game / hidden / no_cookie / error."""
+    o = S.order(order_id)
+    if not o or o["account_id"] != acc["id"] or o.get("join_mode") != S.TO_BUYER:
+        return {"state": "not_needed"}
+    cached = _target_cache.get(order_id)
+    if cached and S.now() - cached[0] < 8:
+        return cached[1]
+    import launcher  # здесь, чтобы не тянуть зависимость в тесты логики
+
+    res: dict
+    uid = o.get("buyer_user_id") or ""
+    if not uid:
+        info = roblox_lookup(o["nick"])
+        uid = info["id"] if info else ""
+        if uid:
+            S.execute("UPDATE orders SET buyer_user_id=? WHERE id=?", (uid, order_id))
+    cookie = launcher.get_cookie(acc)
+    if not cookie:
+        other = S.row("SELECT * FROM accounts WHERE enabled=1 AND roblox_cookie!='' LIMIT 1")
+        cookie = launcher.get_cookie(other) if other else ""
+    if not uid:
+        res = {"state": "error", "message": "не нашёл покупателя в Roblox"}
+    elif not cookie:
+        res = {"state": "no_cookie"}
+    else:
+        try:
+            p = launcher.presence(cookie, uid)
+            if p.get("userPresenceType") == 2 and p.get("gameId"):
+                res = {"state": "found", "place": str(p.get("placeId") or p.get("rootPlaceId")), "job": p["gameId"]}
+            elif p.get("userPresenceType") == 2:
+                res = {"state": "hidden"}
+            else:
+                res = {"state": "not_in_game"}
+        except Exception as e:  # noqa: BLE001
+            res = {"state": "error", "message": str(e)}
+    _target_cache[order_id] = (S.now(), res)
+    return res
+
+
+def switch_to_bot(acc: dict, order_id: int, reason: str) -> bool:
+    """Не удалось зайти к покупателю: просим его зайти к боту."""
+    o = S.order(order_id)
+    if not o or o["account_id"] != acc["id"] or o.get("join_mode") != S.TO_BUYER:
+        return False
+    S.update_order(order_id, f"Не удалось зайти к покупателю ({reason}), отправил ссылку на сервер бота", join_mode=S.TO_BOT)
+    acc = S.row("SELECT * FROM accounts WHERE id=?", (acc["id"],))
+    S.send_to_buyer(S.order(order_id), S.template("msg_cant_join_buyer", link=join_link(acc), account=acc["username"]))
+    return True
 
 
 def report(acc: dict, order_id: int, status: str, message: str = "") -> bool:
@@ -251,6 +368,9 @@ def report(acc: dict, order_id: int, status: str, message: str = "") -> bool:
 
 def maintenance():
     """Возвращает в очередь заказы, чей аккаунт пропал (вылетел, закрыли игру), пока покупатель ещё не в трейде."""
+    # покупатель долго не выбирает, кто к кому заходит: берём вариант по умолчанию
+    for o in S.rows("SELECT * FROM orders WHERE status=? AND updated_at<?", (S.AWAITING_MODE, S.now() - 600)):
+        set_mode(o["id"], S.get_setting("join_mode_default") or S.TO_BOT)
     for o in S.rows("SELECT * FROM orders WHERE status=?", (S.ASSIGNED,)):
         acc = S.row("SELECT * FROM accounts WHERE id=?", (o["account_id"],))
         if acc is None or not S.account_online(acc):

@@ -34,7 +34,7 @@ local genv = (type(getgenv) == "function" and getgenv()) or _G
 --   getgenv().AUTOGIVE = { url = "http://127.0.0.1:8000", farm = "ключ фермы из панели" }
 -- Тогда скрипт работает только в Blox Fruits, сам выбирает команду и сам включает автовыдачу.
 local AUTO = type(genv.AUTOGIVE) == "table" and genv.AUTOGIVE or nil
-if AUTO and AUTO.farm and AUTO.anyPlace ~= true then
+if AUTO and (AUTO.farm or AUTO.key) and AUTO.anyPlace ~= true then
     local BLOX_FRUITS = { [2753915549] = true, [4442272183] = true, [7449423635] = true }
     if not BLOX_FRUITS[game.PlaceId] then return end
 end
@@ -189,6 +189,7 @@ local CONFIG = {
         JobTimeout       = 1200,  -- сек на одну выдачу целиком (после этого заказ считается невыданным)
         SaveFile         = "autofruit_server.json", -- куда executor сохраняет адрес и ключ (writefile)
         Team             = "Pirates", -- какую команду выбирать при автозапуске ("Pirates" или "Marines")
+        SwitchAfter      = 180,   -- сек: если не нашли сервер покупателя, просим его зайти к боту по ссылке
     },
 }
 
@@ -1902,6 +1903,50 @@ local function serverStillMine(myLoop)
     return ServerMode.enabled and ServerMode.loopId == myLoop
 end
 
+local TeleportService = game:GetService("TeleportService")
+
+-- После телепорта скрипт должен запуститься снова на новом сервере
+local function queueSelfOnTeleport()
+    if AUTO and AUTO.farm then return end -- автозапуск Saiko и так запустит скрипт
+    local q = (type(queue_on_teleport) == "function" and queue_on_teleport)
+        or (type(syn) == "table" and syn.queue_on_teleport) or nil
+    if not q then return end
+    local url = tostring(CONFIG.Server.Url):gsub("/+$", "")
+    pcall(q, ("getgenv().AUTOGIVE = { url = %q, key = %q, anyPlace = true }\nloadstring(game:HttpGet(%q))()")
+        :format(url, CONFIG.Server.Key, url .. "/script.lua"))
+end
+
+-- Режим «бот заходит к покупателю»: узнаём сервер покупателя и телепортируемся.
+-- Возвращает "here" (мы уже на его сервере), "teleporting", "switched" (попросили покупателя зайти к нам) или nil (ещё ищем)
+local lastTeleport = 0
+local function goToBuyer(order, startedAt)
+    local data = serverGet("/agent/target", { key = CONFIG.Server.Key, order = order.id })
+    if not data then return nil end
+    if data.state == "found" then
+        if tostring(data.job) == tostring(game.JobId) then return "here" end
+        if os.clock() - lastTeleport > 45 then
+            lastTeleport = os.clock()
+            log("Захожу на сервер покупателя " .. tostring(order.nick), CONFIG.Colors.Accent)
+            queueSelfOnTeleport()
+            local ok, e = pcall(function()
+                TeleportService:TeleportToPlaceInstance(tonumber(data.place), tostring(data.job), LocalPlayer)
+            end)
+            if not ok then logError("Телепорт не удался: " .. tostring(e)) end
+        end
+        return "teleporting"
+    end
+    local hopeless = data.state == "no_cookie" or data.state == "error"
+    if hopeless or os.clock() - startedAt > CONFIG.Server.SwitchAfter then
+        local why = ({ hidden = "закрыты приглашения", not_in_game = "покупатель не в игре",
+            no_cookie = "нет куки аккаунта", error = tostring(data.message or "ошибка") })[data.state] or tostring(data.state)
+        serverGet("/agent/switch_to_bot", { key = CONFIG.Server.Key, order = order.id, reason = why })
+        log("Не зашёл к покупателю (" .. why .. "), отправил ему ссылку на мой сервер", CONFIG.Colors.Warn)
+        order.mode = "to_bot"
+        return "switched"
+    end
+    return nil
+end
+
 local function runServerJob(order, myLoop)
     ServerMode.busy = true
     ServerMode.order = order
@@ -1909,16 +1954,23 @@ local function runServerJob(order, myLoop)
     local fruitInternal = toInternalFruit(order.fruit)
     log(("Заказ #%s: %s → %s"):format(tostring(order.id), tostring(order.fruit), tostring(order.nick)), CONFIG.Colors.Accent)
 
-    -- 1. Ждём покупателя на нашем сервере Roblox
+    -- 1. Ждём покупателя на нашем сервере Roblox (или сами идём к нему)
     local buyer
     local t0 = os.clock()
+    local lastCheck = 0
     while serverStillMine(myLoop) and not ServerMode.cancelled do
         buyer = findExactPlayer(order.nick)
         if buyer then break end
+        if order.mode == "to_buyer" and os.clock() - lastCheck > 8 then
+            lastCheck = os.clock()
+            local r = goToBuyer(order, t0)
+            if r == "switched" then t0 = os.clock() end -- даём покупателю время зайти по ссылке
+        end
         local left = CONFIG.Server.BuyerJoinTimeout - (os.clock() - t0)
         if left <= 0 then break end
-        ServerMode.statusText = "жду " .. tostring(order.nick) .. " на сервере"
-        setStatus(("Заказ #%s: жду %s на сервере (%d c)"):format(tostring(order.id), tostring(order.nick), math.ceil(left)), CONFIG.Colors.Accent)
+        ServerMode.statusText = (order.mode == "to_buyer" and "иду к " or "жду ") .. tostring(order.nick)
+        setStatus(("Заказ #%s: %s %s (%d c)"):format(tostring(order.id),
+            order.mode == "to_buyer" and "иду на сервер" or "жду на сервере", tostring(order.nick), math.ceil(left)), CONFIG.Colors.Accent)
         task.wait(1)
     end
 
@@ -2648,8 +2700,8 @@ task.spawn(function()
 end)
 
 
--- Автозапуск из Saiko: выбрать команду, узнать свой ключ у сервера и включить автовыдачу
-if AUTO and AUTO.farm then
+-- Автозапуск из Saiko (или повторный запуск после телепорта): выбрать команду, узнать ключ и включить автовыдачу
+if AUTO and (AUTO.farm or AUTO.key) then
     task.spawn(function()
         if not game:IsLoaded() then game.Loaded:Wait() end
         CONFIG.Server.Url = tostring(AUTO.url or CONFIG.Server.Url)
@@ -2664,7 +2716,12 @@ if AUTO and AUTO.farm then
         pcall(waitForCharacter, Runtime.runId, 60)
         task.wait(5)
 
-        while not ServerMode.enabled do
+        if AUTO.key then
+            CONFIG.Server.Key = tostring(AUTO.key)
+            if UI.ServerKeyBox then UI.ServerKeyBox.Text = CONFIG.Server.Key end
+            pcall(setServerMode, true)
+        end
+        while AUTO.farm and not ServerMode.enabled do
             local data, err = serverGet("/agent/whoami", { farm = AUTO.farm, user = LocalPlayer.Name })
             if data and data.key then
                 CONFIG.Server.Key = data.key
