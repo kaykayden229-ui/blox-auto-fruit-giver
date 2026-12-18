@@ -433,12 +433,51 @@ local function getFruitInventory()
     -- Способ 1: CommF_:InvokeServer("getInventory") и запасные команды
     local commands = { CONFIG.InventoryCommand }
     for _, c in ipairs(CONFIG.InventoryCommandsFallback or {}) do table.insert(commands, c) end
+    local diag = {}
     for i, cmd in ipairs(commands) do
         local ok, inv = invokeComm(cmd)
         if ok and type(inv) == "table" then
             lastRawInventory = { command = cmd, data = inv }
             fruits = parseInventory(inv, i > 1)
             if next(fruits) ~= nil then break end
+            -- кратко запоминаем, что вернул сервер, чтобы показать в логе
+            local n, sample = 0, nil
+            for _, item in pairs(inv) do
+                n += 1
+                if not sample and type(item) == "table" then
+                    sample = tostring(item.Type or item.type) .. "/" .. tostring(item.Name or item.name)
+                end
+            end
+            table.insert(diag, cmd .. ": " .. n .. " эл." .. (sample and (", пример Type/Name=" .. sample) or ""))
+        else
+            table.insert(diag, cmd .. ": " .. (ok and ("тип " .. type(inv)) or ("ошибка " .. tostring(inv))))
+        end
+    end
+    if next(fruits) == nil and #diag > 0 then
+        log("Сервер: " .. table.concat(diag, "; "), CONFIG.Colors.Warn)
+    end
+
+    -- Способ 1.5: читаем открытое/закрытое окно Items в PlayerGui (карточки с подписью "Blox Fruit")
+    if next(fruits) == nil then
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            for _, d in ipairs(pg:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Text == "Blox Fruit" and d.Parent then
+                    for _, sib in ipairs(d.Parent:GetDescendants()) do
+                        if sib ~= d and sib:IsA("TextLabel") and sib.Text ~= "" and sib.Text ~= "Blox Fruit"
+                            and not sib.Text:match("^x?%d+$") then
+                            local display = sib.Text
+                            -- внутреннее имя в Blox Fruits обычно "Имя-Имя"
+                            local internal = display:find("-", 1, true) and display or (display .. "-" .. display)
+                            fruits[internal] = (fruits[internal] or 0) + 1
+                            break
+                        end
+                    end
+                end
+            end
+            if next(fruits) ~= nil then
+                log("Фрукты прочитаны из окна Items (имена угаданы как Имя-Имя)", CONFIG.Colors.Warn)
+            end
         end
     end
 
@@ -1652,6 +1691,25 @@ local function runDiagnostics()
     -- Столы
     local okT, tables = pcall(getTradeTables)
     table.insert(out, "--- столов найдено: " .. (okT and #tables or ("ошибка " .. tostring(tables))))
+    table.insert(out, "StreamingEnabled=" .. tostring(workspace.StreamingEnabled))
+    local _, _, hrp = getCharacter()
+    local seatsInfo = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if isSeat(d) then
+            local dist = hrp and math.floor((d.Position - hrp.Position).Magnitude) or -1
+            table.insert(seatsInfo, { dist = dist, text = d:GetFullName() .. " (" .. dist .. " studs)" })
+        end
+    end
+    table.sort(seatsInfo, function(a, b) return a.dist < b.dist end)
+    table.insert(out, "--- ближайшие сиденья (всего " .. #seatsInfo .. "):")
+    for i = 1, math.min(30, #seatsInfo) do table.insert(out, "  " .. seatsInfo[i].text) end
+    local prompts = 0
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and prompts < 20 then
+            prompts += 1
+            table.insert(out, "  prompt: " .. d:GetFullName() .. ' "' .. d.ActionText .. '" / "' .. d.ObjectText .. '"')
+        end
+    end
 
     local text = table.concat(out, "\n")
     print(text)
