@@ -40,6 +40,12 @@ DEFAULT_SETTINGS = {
     "tg_on_problem": "1",
     "tg_on_stock": "1",
     "autoreply_enabled": "1",
+    "farm_key": "",
+    "autolaunch_enabled": "0",
+    "launch_place_id": "2753915549",
+    "launch_gap": "10",
+    "restart_after": "180",
+    "launch_only_with_fruit": "1",
     "autoreply_cooldown": "300",
     "agent_offline_after": "60",
     "msg_greeting": (
@@ -85,6 +91,11 @@ def _migrate(c: sqlite3.Connection):
     cols = {r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
     if "lot_id" not in cols:
         c.execute("ALTER TABLE orders ADD COLUMN lot_id TEXT")
+    acols = {r[1] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
+    for name, ddl in [("roblox_cookie", "TEXT DEFAULT ''"), ("roblox_user_id", "TEXT DEFAULT ''"),
+                      ("autolaunch", "INTEGER DEFAULT 1")]:
+        if name not in acols:
+            c.execute(f"ALTER TABLE accounts ADD COLUMN {name} {ddl}")
 
 
 def _init(c: sqlite3.Connection):
@@ -185,6 +196,8 @@ DEFAULT_AUTOREPLIES = [
 
 
 def seed_defaults():
+    if not get_setting("farm_key"):
+        set_setting("farm_key", secrets.token_urlsafe(16))
     if get_setting("autoreplies_seeded") != "1":
         if not rows("SELECT id FROM autoreplies LIMIT 1"):
             for k, a in DEFAULT_AUTOREPLIES:

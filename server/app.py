@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 import fruits
 import funpay_bot
+import launcher
 import logic
 import playerok_bot
 import store as S
@@ -93,11 +94,13 @@ def logout(request: Request, response: Response):
 
 
 # ---------------- данные для панели ----------------
-SECRET_SETTINGS = {"panel_password", "playerok_cookies", "funpay_golden_key", "tg_token"}
+SECRET_SETTINGS = {"panel_password", "playerok_cookies", "funpay_golden_key", "tg_token", "farm_key"}
 
 
 def _public_account(a: dict) -> dict:
     a = dict(a)
+    a["roblox"] = launcher.status(a)
+    a.pop("roblox_cookie", None)  # куки никогда не отдаём в браузер
     a["fruits"] = S.account_fruits(a)
     a["online"] = S.account_online(a)
     return a
@@ -137,6 +140,10 @@ def _feed(limit: int = 40) -> list:
     return items[:limit]
 
 
+def _server_url() -> str:
+    return f"http://{'127.0.0.1' if HOST in ('0.0.0.0', '') else HOST}:{PORT}"
+
+
 @app.get("/api/state", dependencies=[Depends(panel_auth)])
 def state():
     settings = S.all_settings()
@@ -149,7 +156,7 @@ def state():
             for f, n in a["fruits"].items():
                 stock[f] = stock.get(f, 0) + n
     return {
-        "server_url": f"http://{'127.0.0.1' if HOST in ('0.0.0.0', '') else HOST}:{PORT}",
+        "server_url": _server_url(),
         "platforms": {"playerok": playerok_bot.state, "funpay": funpay_bot.state},
         "stats": _stats(),
         "feed": _feed(),
@@ -165,6 +172,9 @@ def state():
         "history": [_public_order(o) for o in S.rows(
             f"SELECT * FROM orders WHERE status NOT IN ({','.join('?' * len(S.ACTIVE))}) ORDER BY id DESC LIMIT 200", S.ACTIVE)],
         "fruit_names": sorted(fruits.FRUITS),
+        "autoexec": ("getgenv().AUTOGIVE = { url = \"%s\", farm = \"%s\" }\n"
+                     "loadstring(game:HttpGet(\"%s/script.lua\"))()") % (_server_url(), S.get_setting("farm_key"), _server_url()),
+        "is_windows": launcher.IS_WIN,
     }
 
 
@@ -178,6 +188,15 @@ def add_accounts(body: AccountsIn):
     for line in body.text.splitlines():
         if not line.strip():
             continue
+        cookie = launcher.extract_cookie(line)
+        if cookie:
+            line = line.replace(cookie, " ")
+            if not fruits.parse_account_line(line)[0]:  # только куки без ника: узнаем ник у Roblox
+                try:
+                    line = launcher.whoami(cookie)["name"] + " " + line
+                except Exception as e:  # noqa: BLE001
+                    skipped.append(f"куки не подошли ({e})")
+                    continue
         nick, fr, unknown = fruits.parse_account_line(line)
         if not nick:
             skipped.append(f"«{line.strip()[:30]}»: не похоже на ник Roblox")
@@ -187,12 +206,17 @@ def add_accounts(body: AccountsIn):
         if ex:
             if fr:  # аккаунт уже есть: обновим, что на нём лежит
                 S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), ex["id"]))
+            if cookie:
+                launcher.set_cookie(ex["id"], cookie)
+            if fr or cookie:
                 added.append(f"{nick} (обновлён)")
             else:
                 skipped.append(f"{nick}: уже есть")
             continue
-        S.add_account(nick, fr)
-        added.append(nick)
+        acc_id = S.add_account(nick, fr)
+        if cookie:
+            launcher.set_cookie(acc_id, cookie)
+        added.append(nick + (" + куки" if cookie else ""))
     return {"added": added, "skipped": skipped, "ignored": ignored}
 
 
@@ -219,6 +243,63 @@ def patch_account(acc_id: int, body: AccountPatch):
         S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), acc_id))
     if body.regenerate_key:
         S.execute("UPDATE accounts SET agent_key=? WHERE id=?", (S.new_agent_key(), acc_id))
+    return {"ok": True}
+
+
+class CookieIn(BaseModel):
+    cookie: str
+
+
+@app.post("/api/accounts/{acc_id}/cookie", dependencies=[Depends(panel_auth)])
+def account_cookie(acc_id: int, body: CookieIn):
+    acc = S.row("SELECT * FROM accounts WHERE id=?", (acc_id,))
+    if not acc:
+        raise HTTPException(404)
+    cookie = launcher.extract_cookie(body.cookie) or body.cookie.strip()
+    try:
+        info = launcher.whoami(cookie)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Куки не подошли: {e}")
+    if str(info.get("name", "")).lower() != acc["username"].lower():
+        raise HTTPException(400, f"Это куки от аккаунта {info.get('name')}, а не {acc['username']}")
+    launcher.set_cookie(acc_id, cookie, info.get("id", ""))
+    return {"ok": True, "name": info.get("name")}
+
+
+class LoginIn(BaseModel):
+    password: str = ""
+
+
+@app.post("/api/accounts/{acc_id}/browser_login", dependencies=[Depends(panel_auth)])
+def account_browser_login(acc_id: int, body: LoginIn):
+    acc = S.row("SELECT * FROM accounts WHERE id=?", (acc_id,))
+    if not acc:
+        raise HTTPException(404)
+    launcher.browser_login(acc_id, acc["username"], body.password)
+    return {"ok": True}
+
+
+class LaunchIn(BaseModel):
+    action: str  # launch | close | autolaunch_on | autolaunch_off | forget_cookie
+
+
+@app.post("/api/accounts/{acc_id}/roblox", dependencies=[Depends(panel_auth)])
+def account_roblox(acc_id: int, body: LaunchIn):
+    if not S.row("SELECT id FROM accounts WHERE id=?", (acc_id,)):
+        raise HTTPException(404)
+    if body.action == "launch":
+        if not launcher.IS_WIN:
+            raise HTTPException(400, "Запуск Roblox работает только на Windows")
+        launcher.launch_async(acc_id)
+    elif body.action == "close":
+        launcher.close(acc_id)
+    elif body.action in ("autolaunch_on", "autolaunch_off"):
+        S.execute("UPDATE accounts SET autolaunch=? WHERE id=?", (1 if body.action == "autolaunch_on" else 0, acc_id))
+    elif body.action == "forget_cookie":
+        launcher.close(acc_id)
+        S.execute("UPDATE accounts SET roblox_cookie='' WHERE id=?", (acc_id,))
+    else:
+        raise HTTPException(400, "Неизвестное действие")
     return {"ok": True}
 
 
@@ -412,6 +493,18 @@ def agent_poll(key: str, want: int = 0, fruits_json: str = "", place: str = "", 
     })
 
 
+@app.get("/agent/whoami")
+def agent_whoami(farm: str, user: str):
+    """Автозапуск: скрипт знает только общий ключ фермы и свой ник, а ключ аккаунта получает здесь."""
+    fk = S.get_setting("farm_key")
+    if not fk or not secrets.compare_digest(farm, fk):
+        raise HTTPException(403, "Неверный ключ фермы")
+    acc = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (user.strip(),))
+    if not acc:
+        raise HTTPException(404, f"Аккаунта {user} нет в панели")
+    return {"key": acc["agent_key"], "account": acc["username"]}
+
+
 @app.get("/agent/report")
 def agent_report(key: str, order: int, status: str, msg: str = ""):
     acc = agent(key)
@@ -445,6 +538,7 @@ def main():
     S.conn()
     S.seed_defaults()
     tg.start()
+    launcher.start()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     playerok_bot.start()
     funpay_bot.start()

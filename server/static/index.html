@@ -168,7 +168,7 @@
       <div class="grid2e">
         <div class="card">
           <h2>Добавить аккаунты</h2>
-          <p class="muted" style="margin-top:-6px">Одна строка = один аккаунт и что на нём лежит. Можно по-русски. Пароли не вставляй: серверу нужен только ник, всё лишнее отбрасывается.</p>
+          <p class="muted" style="margin-top:-6px">Одна строка = один аккаунт и что на нём лежит. Можно по-русски. Для автозапуска добавь в конец строки куки <code>_|WARNING:…</code> (или вставь одни куки: ник определится сам). Пароли сюда не вставляй: для входа по паролю есть кнопка «Войти».</p>
           <textarea id="accText" placeholder="Seller_01 Тигр&#10;Seller_02 Газ&#10;Seller_03 - Dragon&#10;Seller_04: Kitsune"></textarea>
           <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
         </div>
@@ -181,6 +181,31 @@
           </ol>
           <label class="f">Скрипт для Saiko</label>
           <div class="codebox"><span id="loaderLine"></span><button class="btn sm" id="copyLoader">Копировать</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Полный автоматизм <span class="muted">аккаунты сами заходят в игру и выдают</span></h2>
+        <div class="grid2e">
+          <div>
+            <ol class="steps">
+              <li>Добавь куки аккаунтов: в строке с аккаунтом после фрукта вставь куки <code>_|WARNING:…</code>, или нажми у аккаунта «Куки» или «Войти» (откроется браузер, капчу решаешь сам).</li>
+              <li>В Saiko открой автозапуск (Auto-execute) и вставь туда строки справа. Включи в Saiko автоподключение к Roblox, если оно есть.</li>
+              <li>Закрой все окна Roblox, перезапусти <code>start.bat</code> и включи «Автозапуск» ниже.</li>
+            </ol>
+            <p class="faint" id="notWin" style="display:none">Запуск Roblox работает только когда сервер запущен на Windows.</p>
+            <label class="check"><input type="checkbox" id="s_autolaunch_enabled"> Автозапуск: заходить в игру и перезаходить при вылете</label>
+            <label class="check"><input type="checkbox" id="s_launch_only_with_fruit"> Запускать только аккаунты, на которых что-то лежит</label>
+            <div class="row"><span class="muted">Место (placeId)</span><input id="s_launch_place_id" style="width:130px">
+              <span class="muted">пауза между запусками, с</span><input id="s_launch_gap" style="width:60px"></div>
+            <div class="row" style="margin-top:8px"><span class="muted">Перезапуск, если нет связи дольше, с</span><input id="s_restart_after" style="width:70px">
+              <button class="btn primary save">Сохранить</button></div>
+            <p class="faint">Blox Fruits: 1-е море 2753915549, 2-е 4442272183, 3-е 7449423635. Если у аккаунта указана ссылка на приватный сервер (с privateServerLinkCode), он зайдёт туда.</p>
+          </div>
+          <div>
+            <label class="f">Автозапуск Saiko (одинаковый для всех аккаунтов)</label>
+            <div class="codebox" style="align-items:flex-start"><span id="autoexecLine" style="white-space:pre-wrap"></span><button class="btn sm" id="copyAutoexec">Копировать</button></div>
+            <p class="faint">Здесь общий ключ фермы: не публикуй эти строки. Куки хранятся только на этом компьютере в зашифрованном виде.</p>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -338,7 +363,8 @@ const MSG_KEYS = [
 const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
-  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock"];
+  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
+const TEXTS = ["launch_place_id", "launch_gap", "restart_after"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -509,17 +535,32 @@ function renderAccounts() {
   if (accFilter === "empty") list = list.filter((a) => !has(a));
   if (!S.accounts.length) { $("#accounts").innerHTML = `<div class="empty">Добавь аккаунты выше</div>`; return; }
   if (!list.length) { $("#accounts").innerHTML = `<div class="empty">Нет аккаунтов под этот фильтр</div>`; return; }
-  $("#accounts").innerHTML = `<table><thead><tr><th>Аккаунт</th><th>Лежит</th><th>Связь</th><th>Ссылка для покупателя</th><th></th></tr></thead><tbody>${list.map((a) => {
+  $("#accounts").innerHTML = `<table><thead><tr><th>Аккаунт</th><th>Лежит</th><th>Связь</th><th>Roblox</th><th>Ссылка для покупателя</th><th></th></tr></thead><tbody>${list.map((a) => {
     const fr = Object.entries(a.fruits).filter(([, n]) => n > 0);
     return `<tr class="${fr.length ? "" : "acc-empty"}">
       <td><b>${esc(a.username)}</b>${a.enabled ? "" : ' <span class="chip">выключен</span>'}</td>
       <td>${fr.length ? fr.map(([f, n]) => `<span class="chip acc">${esc(f)}${n > 1 ? " ×" + n : ""}</span>`).join(" ") : '<span class="chip">пусто</span>'}</td>
       <td><span class="pill"><span class="dot ${a.online ? "ok" : ""}"></span>${a.online ? "в сети" : "не в сети"}</span><div class="faint">${a.online ? esc(a.status_text) : esc(ago(a.last_seen))}</div></td>
+      <td>${robloxCell(a)}</td>
       <td><input data-link="${a.id}" value="${esc(a.join_link)}" placeholder="авто: сервер, где сидит аккаунт" class="wide"></td>
       <td><div class="row" style="justify-content:flex-end;gap:6px">
         <button class="btn sm" data-key="${a.id}">Ключ</button><button class="btn sm" data-fruits="${a.id}">Что лежит</button>
         <button class="btn sm" data-toggle="${a.id}">${a.enabled ? "Выкл" : "Вкл"}</button><button class="btn sm danger" data-del="${a.id}">Удалить</button></div></td></tr>`;
   }).join("")}</tbody></table>`;
+}
+
+function robloxCell(a) {
+  const r = a.roblox || {}; const b = (act, t, cls = "") => `<button class="btn sm ${cls}" data-rbx="${act}" data-id="${a.id}">${t}</button>`;
+  let st;
+  if (!r.has_cookie) st = `<span class="chip warn">нет куки</span>`;
+  else if (r.pid) st = `<span class="chip good">окно открыто</span>`;
+  else if (r.status === "ошибка") st = `<span class="chip bad" title="${esc(r.error)}">ошибка</span>`;
+  else st = `<span class="chip">${esc(r.status || "куки есть")}</span>`;
+  const acts = [b("cookie", "Куки"), b("login", "Войти")];
+  if (r.has_cookie) acts.push(r.pid ? b("close", "Закрыть") : b("launch", "Запустить"));
+  if (r.has_cookie) acts.push(b(a.autolaunch ? "autolaunch_off" : "autolaunch_on", a.autolaunch ? "Авто: вкл" : "Авто: выкл", "ghost"));
+  return `${st}${r.error && r.status === "ошибка" ? `<div class="faint">${esc(r.error)}</div>` : ""}${r.login ? `<div class="faint">${esc(r.login)}</div>` : ""}
+    <div class="row" style="gap:4px;margin-top:6px">${acts.join("")}</div>`;
 }
 
 function renderRules() {
@@ -551,6 +592,7 @@ function renderAutoreplies() {
 function render() {
   renderSide(); renderDash(); renderOrders(); renderAccounts(); renderRules(); renderLots(); renderAutoreplies();
   $("#loaderLine").textContent = `loadstring(game:HttpGet("${S.server_url}/script.lua"))()`;
+  $("#autoexecLine").textContent = S.autoexec; $("#notWin").style.display = S.is_windows ? "none" : "";
   $("#fruitList").innerHTML = S.fruit_names.map((f) => `<option value="${esc(f)}">`).join("");
   for (const [k, id] of [["playerok", "#pokState"], ["funpay", "#fpState"]]) { const s = platState(k); $(id).innerHTML = `<span class="dot ${s.dot}"></span>${esc(s.text)}`; }
 }
@@ -562,6 +604,7 @@ function fillSettings() {
   $("#s_funpay_golden_key").value = ""; $("#s_funpay_golden_key").placeholder = s.funpay_golden_key ? "Сохранён. Вставь новый, чтобы заменить." : "";
   $("#s_playerok_user_agent").value = s.playerok_user_agent; $("#s_playerok_proxy").value = s.playerok_proxy; $("#s_funpay_user_agent").value = s.funpay_user_agent;
   $("#s_agent_offline_after").value = s.agent_offline_after; $("#s_panel_password").value = "";
+  TEXTS.forEach((k) => $("#s_" + k).value = s[k] || "");
   $("#s_autohide_interval").value = s.autohide_interval; $("#s_autoreply_cooldown").value = s.autoreply_cooldown;
   $("#s_tg_token").value = ""; $("#s_tg_token").placeholder = s.tg_token ? "Сохранён. Вставь новый, чтобы заменить." : "123456:ABC...";
   $("#tgChat").textContent = s.tg_chat_id ? "чат: " + s.tg_chat_id : "чат не выбран";
@@ -617,6 +660,20 @@ document.addEventListener("click", async (e) => {
   if (d.toggle) { const a = S.accounts.find((x) => x.id == d.toggle); await api("PATCH", "/api/accounts/" + a.id, { enabled: !a.enabled }); return load(); }
   if (d.del) { if (!confirm("Удалить аккаунт из панели?")) return; await api("DELETE", "/api/accounts/" + d.del); return load(); }
   if (d.rule) { await api("DELETE", "/api/rules/" + d.rule); return load(); }
+  if (d.rbx) {
+    const a = S.accounts.find((x) => x.id == d.id);
+    if (d.rbx === "cookie") {
+      const c = prompt(`Вставь куки .ROBLOSECURITY аккаунта ${a.username} (начинается с _|WARNING)`); if (!c) return;
+      const r = await api("POST", `/api/accounts/${a.id}/cookie`, { cookie: c }); toast("Куки сохранены: " + r.name); return load();
+    }
+    if (d.rbx === "login") {
+      const pw = prompt(`Пароль от ${a.username} (необязательно). Откроется окно браузера: капчу и код подтверждения введи там сам. Пароль не сохраняется.`);
+      if (pw === null) return;
+      await api("POST", `/api/accounts/${a.id}/browser_login`, { password: pw }); toast("Открываю браузер для входа…"); return load();
+    }
+    await api("POST", `/api/accounts/${a.id}/roblox`, { action: d.rbx });
+    toast(d.rbx === "launch" ? "Запускаю " + a.username + "…" : "Готово"); return load();
+  }
   if (d.ardel) { if (!confirm("Удалить автоответ?")) return; await api("DELETE", "/api/autoreplies/" + d.ardel); return load(); }
   if (t.classList.contains("save")) return saveSettings();
 });
@@ -632,6 +689,7 @@ document.addEventListener("change", async (e) => {
 $("#orderSearch").addEventListener("input", renderOrders);
 $("#platFilter").addEventListener("change", renderOrders);
 $("#toggleManual").onclick = () => { const c = $("#manualCard"); c.style.display = c.style.display === "none" ? "" : "none"; };
+$("#copyAutoexec").onclick = async () => { try { await navigator.clipboard.writeText(S.autoexec); toast("Скопировано. Вставь в автозапуск Saiko."); } catch { prompt("Автозапуск Saiko", S.autoexec); } };
 $("#copyLoader").onclick = async () => { try { await navigator.clipboard.writeText($("#loaderLine").textContent); toast("Скопировано"); } catch {} };
 
 $("#accAdd").onclick = async () => {
@@ -696,6 +754,7 @@ async function saveSettings() {
   v.funpay_user_agent = $("#s_funpay_user_agent").value.trim();
   v.agent_offline_after = $("#s_agent_offline_after").value.trim() || "60";
   v.autohide_interval = $("#s_autohide_interval").value.trim() || "60";
+  TEXTS.forEach((k) => v[k] = $("#s_" + k).value.trim());
   v.autoreply_cooldown = $("#s_autoreply_cooldown").value.trim() || "300";
   if ($("#s_tg_token").value.trim()) v.tg_token = $("#s_tg_token").value.trim();
   if ($("#s_panel_password").value) v.panel_password = $("#s_panel_password").value;

@@ -30,6 +30,15 @@
 local GLOBAL_KEY = "__AutoFruitGiver_v1"
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 
+-- Полный автоматизм: в автозапуске Saiko лежит
+--   getgenv().AUTOGIVE = { url = "http://127.0.0.1:8000", farm = "ключ фермы из панели" }
+-- Тогда скрипт работает только в Blox Fruits, сам выбирает команду и сам включает автовыдачу.
+local AUTO = type(genv.AUTOGIVE) == "table" and genv.AUTOGIVE or nil
+if AUTO and AUTO.farm and AUTO.anyPlace ~= true then
+    local BLOX_FRUITS = { [2753915549] = true, [4442272183] = true, [7449423635] = true }
+    if not BLOX_FRUITS[game.PlaceId] then return end
+end
+
 if genv[GLOBAL_KEY] and type(genv[GLOBAL_KEY].destroy) == "function" then
     -- Старый экземпляр: останавливаем и удаляем его GUI
     pcall(genv[GLOBAL_KEY].destroy)
@@ -179,6 +188,7 @@ local CONFIG = {
         BuyerJoinTimeout = 600,   -- сек ждать, пока покупатель зайдёт на сервер
         JobTimeout       = 1200,  -- сек на одну выдачу целиком (после этого заказ считается невыданным)
         SaveFile         = "autofruit_server.json", -- куда executor сохраняет адрес и ключ (writefile)
+        Team             = "Pirates", -- какую команду выбирать при автозапуске ("Pirates" или "Marines")
     },
 }
 
@@ -1828,7 +1838,7 @@ local function serverGet(path, params)
         if not ok then return nil, "сервер недоступен: " .. tostring(res) end
         body, code = res, 200
     end
-    if code and code == 403 then return nil, "неверный ключ аккаунта (скопируй его в панели)" end
+    if code and code == 403 then return nil, "сервер отказал (403): проверь ключ в панели" end
     if code and (code < 200 or code >= 300) then return nil, "ответ сервера " .. tostring(code) end
     local okJ, data = pcall(function() return HttpService:JSONDecode(body) end)
     if not okJ or type(data) ~= "table" then return nil, "сервер вернул не JSON" end
@@ -2636,6 +2646,38 @@ task.spawn(function()
         log("Найдено торговых столов: " .. #tables, #tables > 0 and CONFIG.Colors.Good or CONFIG.Colors.Warn)
     end
 end)
+
+
+-- Автозапуск из Saiko: выбрать команду, узнать свой ключ у сервера и включить автовыдачу
+if AUTO and AUTO.farm then
+    task.spawn(function()
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        CONFIG.Server.Url = tostring(AUTO.url or CONFIG.Server.Url)
+        if UI.ServerUrlBox then UI.ServerUrlBox.Text = CONFIG.Server.Url end
+
+        -- Blox Fruits при входе просит выбрать команду
+        for _ = 1, 20 do
+            if LocalPlayer.Team ~= nil and LocalPlayer.Character then break end
+            pcall(invokeComm, "SetTeam", CONFIG.Server.Team)
+            task.wait(3)
+        end
+        pcall(waitForCharacter, Runtime.runId, 60)
+        task.wait(5)
+
+        while not ServerMode.enabled do
+            local data, err = serverGet("/agent/whoami", { farm = AUTO.farm, user = LocalPlayer.Name })
+            if data and data.key then
+                CONFIG.Server.Key = data.key
+                if UI.ServerKeyBox then UI.ServerKeyBox.Text = data.key end
+                log("Автозапуск: аккаунт " .. tostring(data.account) .. " подключён к серверу", CONFIG.Colors.Good)
+                pcall(setServerMode, true)
+                break
+            end
+            logError("Автозапуск: " .. tostring(err) .. ", повтор через 15 c")
+            task.wait(15)
+        end
+    end)
+end
 
 -- Если покупатель вышел во время работы — немедленно останавливаемся
 table.insert(Connections, Players.PlayerRemoving:Connect(function(p)

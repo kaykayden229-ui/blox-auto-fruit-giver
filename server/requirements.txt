@@ -7,3 +7,6 @@ requests>=2.28
 beautifulsoup4>=4.11
 lxml>=5.3
 requests_toolbelt>=0.10
+# Запуск аккаунтов Roblox: поиск окон и вход через браузер
+psutil>=5.9
+selenium>=4.20
