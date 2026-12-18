@@ -1,0 +1,189 @@
+"""Логика заказов, общая для всех площадок (Playerok сейчас, FunPay/Bpro потом)."""
+import json
+import logging
+import urllib.request
+
+import fruits
+import store as S
+
+log = logging.getLogger("autogive")
+
+STOP_WORDS = {"ok", "okay", "hello", "hi", "hey", "yes", "no", "thanks", "thx", "spasibo", "privet", "da", "net", "plz", "pls"}
+
+
+def roblox_lookup(nick: str) -> str | None | bool:
+    """Проверяет ник через публичный API Roblox. Возвращает точное имя, None если не найден,
+    False если проверить не удалось (сеть) — тогда принимаем ник как есть."""
+    try:
+        body = json.dumps({"usernames": [nick], "excludeBannedUsers": True}).encode()
+        req = urllib.request.Request("https://users.roblox.com/v1/usernames/users", data=body,
+                                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode()).get("data") or []
+        return data[0]["name"] if data else None
+    except Exception as e:  # noqa: BLE001
+        log.warning("Проверка ника в Roblox не удалась: %s", e)
+        return False
+
+
+def rules() -> list[tuple[str, str]]:
+    return [(r["keyword"], r["fruit"]) for r in S.rows("SELECT keyword, fruit FROM rules ORDER BY length(keyword) DESC")]
+
+
+# ---------- события площадки ----------
+def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item_title: str, amount: int = 1) -> int | None:
+    fruit = fruits.detect(item_title, rules())
+    oid = S.create_order(platform, external_id, chat_id, buyer, item_title, fruit, None, S.AWAITING_NICK)
+    if not oid:
+        return None
+    if amount and amount > 1:
+        S.add_history(oid, f"ВНИМАНИЕ: в заказе {amount} шт., бот выдаёт по одной, остальное выдай вручную или добавь заказы")
+    if not fruit:
+        S.add_history(oid, "Фрукт не распознан по названию товара: укажи его в панели или добавь правило")
+    o = S.order(oid)
+    S.send_to_buyer(o, S.template("msg_greeting", fruit=fruit or item_title))
+    log.info("Новый заказ #%s %s: %s -> %s", oid, platform, item_title, fruit)
+    return oid
+
+
+def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
+    o = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
+              (platform, chat_id, S.AWAITING_NICK))
+    if not o:
+        return
+    nick = fruits.parse_nick(text)
+    if not nick or nick.lower() in STOP_WORDS:
+        S.send_to_buyer(o, S.template("msg_bad_nick"))
+        return
+    if S.get_setting("check_nick_roblox") == "1":
+        real = roblox_lookup(nick)
+        if real is None:
+            S.send_to_buyer(o, S.template("msg_nick_not_found", nick=nick))
+            S.add_history(o["id"], f"Покупатель прислал ник {nick}, в Roblox такого нет")
+            return
+        if real:
+            nick = real
+    set_nick(o["id"], nick, notify=True)
+
+
+def set_nick(order_id: int, nick: str, notify: bool = False):
+    o = S.order(order_id)
+    if not o:
+        return
+    new_status = S.status_after_nick(o["fruit"]) if o["status"] in (S.AWAITING_NICK, S.NEEDS_FRUIT) else o["status"]
+    S.update_order(order_id, f"Ник покупателя: {nick}", nick=nick, status=new_status)
+    if notify:
+        o = S.order(order_id)
+        if new_status == S.QUEUED:
+            S.send_to_buyer(o, S.template("msg_queued", nick=nick, fruit=o["fruit"], position=S.queue_position(order_id)))
+        else:
+            S.send_to_buyer(o, S.template("msg_unknown_fruit", nick=nick))
+
+
+def set_fruit(order_id: int, fruit: str):
+    o = S.order(order_id)
+    if not o:
+        return
+    fruit = fruits.canonical(fruit)
+    status = o["status"]
+    if status == S.NEEDS_FRUIT:
+        status = S.QUEUED
+    S.update_order(order_id, f"Фрукт указан вручную: {fruit}", fruit=fruit, status=status)
+
+
+def on_order_cancelled(platform: str, external_id: str, reason: str):
+    o = S.row("SELECT * FROM orders WHERE platform=? AND external_id=?", (platform, external_id))
+    if o and o["status"] in S.ACTIVE:
+        S.update_order(o["id"], f"Отменён: {reason}", status=S.CANCELLED)
+
+
+# ---------- аккаунты-выдатчики (скрипт в игре) ----------
+def join_link(acc: dict) -> str:
+    if acc.get("join_link"):
+        return acc["join_link"]
+    if acc.get("place_id") and acc.get("server_id"):
+        return f"https://www.roblox.com/games/start?placeId={acc['place_id']}&gameInstanceId={acc['server_id']}"
+    return f"профиль {acc['username']} → «Присоединиться»"
+
+
+def heartbeat(acc: dict, fruit_list: dict | None, place_id: str, server_id: str, status_text: str):
+    fields = {"last_seen": S.now(), "status_text": status_text or ""}
+    if place_id and server_id:
+        fields["place_id"], fields["server_id"] = place_id, server_id
+    if fruit_list is not None:
+        norm: dict[str, int] = {}
+        for name, cnt in fruit_list.items():
+            c = fruits.canonical(name)
+            if c:
+                norm[c] = norm.get(c, 0) + int(cnt or 0)
+        fields["fruits"] = json.dumps(norm, ensure_ascii=False)
+    cols = ", ".join(f"{k}=?" for k in fields)
+    S.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*fields.values(), acc["id"]))
+
+
+def current_job(acc: dict) -> dict | None:
+    return S.row("SELECT * FROM orders WHERE account_id=? AND status IN (?,?) ORDER BY id LIMIT 1",
+                 (acc["id"], S.ASSIGNED, S.TRADING))
+
+
+def claim(acc: dict, wait_minutes: int = 10) -> dict | None:
+    """Аккаунт просит задание. Отдаём старейший заказ в очереди с фруктом, который у него есть."""
+    if not acc["enabled"]:
+        return None
+    cur = current_job(acc)
+    if cur:
+        return cur
+    have = {k for k, v in S.account_fruits(acc).items() if v > 0}
+    with S._lock:
+        for o in S.rows("SELECT * FROM orders WHERE status=? AND nick IS NOT NULL AND fruit IS NOT NULL ORDER BY id", (S.QUEUED,)):
+            if o["fruit"] not in have:
+                continue
+            S.update_order(o["id"], f"Взят аккаунтом {acc['username']}", status=S.ASSIGNED, account_id=acc["id"],
+                           assigned_at=S.now(), error="", attempts=o["attempts"] + 1)
+            o = S.order(o["id"])
+            break
+        else:
+            return None
+    S.send_to_buyer(o, S.template("msg_assigned", fruit=o["fruit"], link=join_link(acc), account=acc["username"],
+                                  nick=o["nick"], wait=wait_minutes))
+    return o
+
+
+def report(acc: dict, order_id: int, status: str, message: str = "") -> bool:
+    o = S.order(order_id)
+    if not o or o["account_id"] != acc["id"] or o["status"] not in (S.ASSIGNED, S.TRADING):
+        return False
+    if status == "trading":
+        S.update_order(order_id, f"Покупатель в игре, трейд: {message}".rstrip(": "), status=S.TRADING)
+    elif status == "done":
+        S.update_order(order_id, f"ВЫДАНО аккаунтом {acc['username']}. {message}".strip(), status=S.DONE, done_at=S.now())
+        o = S.order(order_id)
+        S.send_to_buyer(o, S.template("msg_done", fruit=o["fruit"], nick=o["nick"]))
+        if o["external_id"]:
+            S.platform_action(o["platform"], "mark_sent", {"external_id": o["external_id"], "order_id": order_id})
+        # фрукт ушёл: уменьшим остаток, следующий heartbeat всё равно пришлёт точный
+        fr = S.account_fruits(acc)
+        if fr.get(o["fruit"], 0) > 0:
+            fr[o["fruit"]] -= 1
+            S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), acc["id"]))
+    elif status == "failed":
+        reason = message or "неизвестная ошибка"
+        S.update_order(order_id, f"Не выдано: {reason}", status=S.FAILED, error=reason)
+        o = S.order(order_id)
+        S.send_to_buyer(o, S.template("msg_failed", reason=reason, fruit=o["fruit"], nick=o["nick"]))
+    else:
+        S.add_history(order_id, f"{acc['username']}: {status} {message}".strip())
+    return True
+
+
+def maintenance():
+    """Возвращает в очередь заказы, чей аккаунт пропал (вылетел, закрыли игру), пока покупатель ещё не в трейде."""
+    for o in S.rows("SELECT * FROM orders WHERE status=?", (S.ASSIGNED,)):
+        acc = S.row("SELECT * FROM accounts WHERE id=?", (o["account_id"],))
+        if acc is None or not S.account_online(acc):
+            S.update_order(o["id"], "Аккаунт отключился, заказ вернулся в очередь", status=S.QUEUED, account_id=None)
+    for o in S.rows("SELECT * FROM orders WHERE status=?", (S.TRADING,)):
+        acc = S.row("SELECT * FROM accounts WHERE id=?", (o["account_id"],))
+        if acc is None or not S.account_online(acc):
+            S.update_order(o["id"], "Аккаунт отключился во время трейда, проверь вручную", status=S.FAILED,
+                           error="аккаунт отключился во время трейда")

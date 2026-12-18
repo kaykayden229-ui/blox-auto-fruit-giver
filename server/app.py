@@ -1,0 +1,361 @@
+"""Сервер автовыдачи: панель (браузер) + API для скрипта в игре + бот Playerok.
+
+Запуск: python app.py  (или start.bat на Windows). Панель: http://127.0.0.1:8000
+"""
+import hashlib
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+import fruits
+import logic
+import playerok_bot
+import store as S
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("autogive")
+
+HOST = os.environ.get("AUTOGIVE_HOST", "127.0.0.1")
+PORT = int(os.environ.get("AUTOGIVE_PORT", "8000"))
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+app = FastAPI(title="Автовыдача Blox Fruits", docs_url=None, redoc_url=None)
+_sessions: dict[str, float] = {}
+
+
+# ---------------- авторизация панели ----------------
+def _hash(pw: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 200_000).hex()
+
+
+def _check_password(pw: str) -> bool:
+    stored = S.get_setting("panel_password")
+    if not stored or "$" not in stored:
+        return False
+    salt, h = stored.split("$", 1)
+    return secrets.compare_digest(_hash(pw, salt), h)
+
+
+def panel_auth(request: Request):
+    tok = request.cookies.get("ag_session", "")
+    if tok and _sessions.get(tok, 0) > time.time():
+        return True
+    raise HTTPException(401, "Нужно войти")
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+@app.get("/api/auth")
+def auth_state(request: Request):
+    tok = request.cookies.get("ag_session", "")
+    return {"has_password": bool(S.get_setting("panel_password")), "logged_in": _sessions.get(tok, 0) > time.time()}
+
+
+@app.post("/api/setup")
+def setup(body: PasswordIn, response: Response):
+    if S.get_setting("panel_password"):
+        raise HTTPException(400, "Пароль уже задан")
+    if len(body.password) < 6:
+        raise HTTPException(400, "Пароль минимум 6 символов")
+    salt = secrets.token_hex(8)
+    S.set_setting("panel_password", f"{salt}${_hash(body.password, salt)}")
+    return login(body, response)
+
+
+@app.post("/api/login")
+def login(body: PasswordIn, response: Response):
+    if not _check_password(body.password):
+        time.sleep(1)
+        raise HTTPException(403, "Неверный пароль")
+    tok = secrets.token_urlsafe(24)
+    _sessions[tok] = time.time() + 30 * 86400
+    response.set_cookie("ag_session", tok, httponly=True, samesite="strict", max_age=30 * 86400)
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    _sessions.pop(request.cookies.get("ag_session", ""), None)
+    response.delete_cookie("ag_session")
+    return {"ok": True}
+
+
+# ---------------- данные для панели ----------------
+SECRET_SETTINGS = {"panel_password", "playerok_cookies"}
+
+
+def _public_account(a: dict) -> dict:
+    a = dict(a)
+    a["fruits"] = S.account_fruits(a)
+    a["online"] = S.account_online(a)
+    return a
+
+
+def _public_order(o: dict) -> dict:
+    o = dict(o)
+    o["history"] = json.loads(o.get("history") or "[]")
+    return o
+
+
+@app.get("/api/state", dependencies=[Depends(panel_auth)])
+def state():
+    settings = S.all_settings()
+    for k in SECRET_SETTINGS:
+        settings[k] = "••••• задано" if settings.get(k) else ""
+    accounts = [_public_account(a) for a in S.rows("SELECT * FROM accounts ORDER BY id")]
+    stock: dict[str, int] = {}
+    for a in accounts:
+        if a["enabled"]:
+            for f, n in a["fruits"].items():
+                stock[f] = stock.get(f, 0) + n
+    return {
+        "server_url": f"http://{'127.0.0.1' if HOST in ('0.0.0.0', '') else HOST}:{PORT}",
+        "playerok": playerok_bot.state,
+        "settings": settings,
+        "accounts": accounts,
+        "stock": stock,
+        "rules": S.rows("SELECT * FROM rules ORDER BY id"),
+        "active": [_public_order(o) for o in S.rows(
+            f"SELECT * FROM orders WHERE status IN ({','.join('?' * len(S.ACTIVE))}) ORDER BY id", S.ACTIVE)],
+        "history": [_public_order(o) for o in S.rows(
+            f"SELECT * FROM orders WHERE status NOT IN ({','.join('?' * len(S.ACTIVE))}) ORDER BY id DESC LIMIT 200", S.ACTIVE)],
+        "fruit_names": sorted(fruits.FRUITS),
+    }
+
+
+class AccountsIn(BaseModel):
+    text: str  # строки вида "Ник" или "Ник: Dragon x2, Kitsune"
+
+
+@app.post("/api/accounts", dependencies=[Depends(panel_auth)])
+def add_accounts(body: AccountsIn):
+    added = []
+    for line in body.text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        name, _, rest = line.partition(":")
+        name = name.strip().lstrip("@")
+        # строку "логин:пароль" не храним: пароль от Roblox серверу не нужен
+        if not fruits.NICK_RE.fullmatch(name):
+            continue
+        fr: dict[str, int] = {}
+        for part in rest.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            cnt = 1
+            bits = part.replace("×", "x").rsplit(" x", 1)
+            if len(bits) == 2 and bits[1].strip().isdigit():
+                part, cnt = bits[0], int(bits[1])
+            c = fruits.canonical(part)
+            if c:
+                fr[c] = fr.get(c, 0) + cnt
+        if S.row("SELECT id FROM accounts WHERE lower(username)=lower(?)", (name,)):
+            continue
+        S.add_account(name, fr)
+        added.append(name)
+    return {"added": added}
+
+
+class AccountPatch(BaseModel):
+    enabled: bool | None = None
+    join_link: str | None = None
+    note: str | None = None
+    fruits: dict[str, int] | None = None
+    regenerate_key: bool = False
+
+
+@app.patch("/api/accounts/{acc_id}", dependencies=[Depends(panel_auth)])
+def patch_account(acc_id: int, body: AccountPatch):
+    if not S.row("SELECT id FROM accounts WHERE id=?", (acc_id,)):
+        raise HTTPException(404)
+    if body.enabled is not None:
+        S.execute("UPDATE accounts SET enabled=? WHERE id=?", (1 if body.enabled else 0, acc_id))
+    if body.join_link is not None:
+        S.execute("UPDATE accounts SET join_link=? WHERE id=?", (body.join_link.strip(), acc_id))
+    if body.note is not None:
+        S.execute("UPDATE accounts SET note=? WHERE id=?", (body.note, acc_id))
+    if body.fruits is not None:
+        fr = {fruits.canonical(k): int(v) for k, v in body.fruits.items() if int(v) > 0}
+        S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), acc_id))
+    if body.regenerate_key:
+        S.execute("UPDATE accounts SET agent_key=? WHERE id=?", (S.new_agent_key(), acc_id))
+    return {"ok": True}
+
+
+@app.delete("/api/accounts/{acc_id}", dependencies=[Depends(panel_auth)])
+def delete_account(acc_id: int):
+    for o in S.rows("SELECT id FROM orders WHERE account_id=? AND status=?", (acc_id, S.ASSIGNED)):
+        S.update_order(o["id"], "Аккаунт удалён, заказ вернулся в очередь", status=S.QUEUED, account_id=None)
+    S.execute("DELETE FROM accounts WHERE id=?", (acc_id,))
+    return {"ok": True}
+
+
+class RuleIn(BaseModel):
+    keyword: str
+    fruit: str
+
+
+@app.post("/api/rules", dependencies=[Depends(panel_auth)])
+def add_rule(body: RuleIn):
+    if not body.keyword.strip() or not body.fruit.strip():
+        raise HTTPException(400, "Заполни оба поля")
+    S.execute("INSERT INTO rules(keyword,fruit) VALUES(?,?)", (body.keyword.strip(), fruits.canonical(body.fruit)))
+    return {"ok": True}
+
+
+@app.delete("/api/rules/{rule_id}", dependencies=[Depends(panel_auth)])
+def delete_rule(rule_id: int):
+    S.execute("DELETE FROM rules WHERE id=?", (rule_id,))
+    return {"ok": True}
+
+
+class ManualOrderIn(BaseModel):
+    fruit: str
+    nick: str
+    note: str = ""
+
+
+@app.post("/api/orders", dependencies=[Depends(panel_auth)])
+def manual_order(body: ManualOrderIn):
+    nick = body.nick.strip().lstrip("@")
+    if not fruits.NICK_RE.fullmatch(nick):
+        raise HTTPException(400, "Неверный ник Roblox")
+    oid = S.create_order("manual", None, None, body.note or "вручную", body.note or "Ручной заказ",
+                         fruits.canonical(body.fruit), nick, S.QUEUED)
+    return {"id": oid}
+
+
+class OrderAction(BaseModel):
+    action: str  # requeue | cancel | set_fruit | set_nick | done
+    value: str = ""
+
+
+@app.post("/api/orders/{order_id}", dependencies=[Depends(panel_auth)])
+def order_action(order_id: int, body: OrderAction):
+    o = S.order(order_id)
+    if not o:
+        raise HTTPException(404)
+    a = body.action
+    if a == "requeue":
+        if not o["nick"] or not o["fruit"]:
+            raise HTTPException(400, "Сначала укажи ник и фрукт")
+        S.update_order(order_id, "Возвращён в очередь из панели", status=S.QUEUED, account_id=None, error="")
+    elif a == "cancel":
+        S.update_order(order_id, "Отменён в панели", status=S.CANCELLED)
+    elif a == "done":
+        S.update_order(order_id, "Отмечен выданным вручную", status=S.DONE, done_at=S.now())
+    elif a == "set_fruit":
+        logic.set_fruit(order_id, body.value)
+    elif a == "set_nick":
+        nick = body.value.strip().lstrip("@")
+        if not fruits.NICK_RE.fullmatch(nick):
+            raise HTTPException(400, "Неверный ник Roblox")
+        logic.set_nick(order_id, nick)
+    else:
+        raise HTTPException(400, "Неизвестное действие")
+    return {"ok": True}
+
+
+class SettingsIn(BaseModel):
+    values: dict[str, str]
+
+
+@app.post("/api/settings", dependencies=[Depends(panel_auth)])
+def save_settings(body: SettingsIn):
+    for k, v in body.values.items():
+        if k == "panel_password":
+            if v:
+                if len(v) < 6:
+                    raise HTTPException(400, "Пароль минимум 6 символов")
+                salt = secrets.token_hex(8)
+                S.set_setting(k, f"{salt}${_hash(v, salt)}")
+            continue
+        if k in S.DEFAULT_SETTINGS:
+            S.set_setting(k, v)
+    return {"ok": True, "note": "Изменения cookies/прокси применятся после перезапуска сервера"}
+
+
+# ---------------- API для скрипта в игре ----------------
+# Всё через GET с параметрами: так работает даже game:HttpGet, если в executor'е нет request().
+def agent(key: str) -> dict:
+    acc = S.account_by_key(key)
+    if not acc:
+        raise HTTPException(403, "Неверный ключ аккаунта")
+    return acc
+
+
+@app.get("/agent/poll")
+def agent_poll(key: str, want: int = 0, fruits_json: str = "", place: str = "", server: str = "",
+               status: str = "", user: str = "", wait: int = 10):
+    acc = agent(key)
+    fr = None
+    if fruits_json:
+        try:
+            fr = json.loads(fruits_json)
+        except ValueError:
+            fr = None
+    logic.heartbeat(acc, fr, place, server, status)
+    acc = S.account_by_key(key)
+    warn = ""
+    if user and user.lower() != acc["username"].lower():
+        warn = f"Ключ выдан для {acc['username']}, а в игре {user}"
+    job = logic.claim(acc, wait) if want and not warn else logic.current_job(acc)
+    return JSONResponse({
+        "ok": True,
+        "account": acc["username"],
+        "warn": warn,
+        "order": {"id": job["id"], "fruit": job["fruit"], "nick": job["nick"], "status": job["status"]} if job else None,
+    })
+
+
+@app.get("/agent/report")
+def agent_report(key: str, order: int, status: str, msg: str = ""):
+    acc = agent(key)
+    ok = logic.report(acc, order, status, msg[:300])
+    return {"ok": ok}
+
+
+# ---------------- статика ----------------
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC, "index.html"))
+
+
+@app.get("/script.lua")
+def script_loader():
+    """Скрипт для executor'а прямо с этого сервера (последняя версия из папки проекта)."""
+    path = os.path.join(os.path.dirname(STATIC), "..", "auto_give_fruit.lua")
+    return FileResponse(os.path.abspath(path), media_type="text/plain; charset=utf-8")
+
+
+def _maintenance_loop():
+    while True:
+        try:
+            logic.maintenance()
+        except Exception:  # noqa: BLE001
+            log.exception("maintenance")
+        time.sleep(10)
+
+
+def main():
+    S.conn()
+    threading.Thread(target=_maintenance_loop, daemon=True).start()
+    playerok_bot.start()
+    log.info("Панель: http://%s:%s", "127.0.0.1" if HOST == "0.0.0.0" else HOST, PORT)
+    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

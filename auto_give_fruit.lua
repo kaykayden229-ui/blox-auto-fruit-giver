@@ -169,6 +169,17 @@ local CONFIG = {
         Input      = Color3.fromRGB(42, 44, 53),
     },
     LogMaxLines = 60,
+
+    -- Автовыдача с сервера (панель + бот Playerok, папка server/ в репозитории)
+    Server = {
+        Url              = "http://127.0.0.1:8000", -- адрес сервера (меняется в GUI)
+        Key              = "",                      -- ключ аккаунта из панели (вставляется в GUI)
+        PollInterval     = 5,     -- сек между запросами к серверу
+        InventoryEvery   = 60,    -- сек между отправками инвентаря на сервер
+        BuyerJoinTimeout = 600,   -- сек ждать, пока покупатель зайдёт на сервер
+        JobTimeout       = 1200,  -- сек на одну выдачу целиком (после этого заказ считается невыданным)
+        SaveFile         = "autofruit_server.json", -- куда executor сохраняет адрес и ключ (writefile)
+    },
 }
 
 ----------------------------------------------------------------
@@ -209,7 +220,19 @@ local Runtime = {
     visited       = {},         -- id стола -> true (обход по кругу)
     attempts      = 0,
     lastError     = nil,
+    lastResult    = nil,        -- "done" / "error" после окончания цикла (нужно режиму сервера)
     fruitCountBefore = 0,
+}
+
+-- Режим автовыдачи с сервера (секция 16.4)
+local ServerMode = {
+    enabled   = false,
+    loopId    = 0,
+    busy      = false,     -- сейчас выполняется заказ с сервера
+    order     = nil,       -- { id, fruit, nick }
+    lastInv   = 0,
+    statusText = "",
+    cancelled = false,     -- заказ сняли в панели
 }
 
 local Connections = {}     -- все подключения скрипта, отключаются в destroy()
@@ -1587,6 +1610,7 @@ Handlers[State.TRADING] = function(myRunId)
 end
 
 Handlers[State.DONE] = function(myRunId)
+    Runtime.lastResult = "done"
     setStatus("Готово! " .. Runtime.fruit .. " выдан " .. Runtime.buyer.Name, CONFIG.Colors.Good)
     log("ВЫДАНО: " .. Runtime.fruit .. " → " .. Runtime.buyer.Name .. " (" .. Runtime.buyer.DisplayName .. ")", CONFIG.Colors.Good)
     standUp()
@@ -1594,6 +1618,7 @@ Handlers[State.DONE] = function(myRunId)
 end
 
 Handlers[State.ERROR] = function(myRunId)
+    Runtime.lastResult = "error"
     setStatus("Ошибка: " .. tostring(Runtime.lastError or "см. лог"), CONFIG.Colors.Bad)
     standUp()
     return nil
@@ -1664,6 +1689,10 @@ end
 local function startWork()
     if Runtime.running then
         setStatus("Уже работает", CONFIG.Colors.Warn)
+        return
+    end
+    if ServerMode.enabled then
+        setStatus("Включена автовыдача с сервера: выключи её для ручной выдачи", CONFIG.Colors.Warn)
         return
     end
 
@@ -1743,6 +1772,306 @@ local function stopWork(silent)
     if not silent then
         setStatus("Остановлено", CONFIG.Colors.SubText)
         if wasRunning then log("Остановлено пользователем", CONFIG.Colors.Warn) end
+    end
+end
+
+
+----------------------------------------------------------------
+-- 16.4 АВТОВЫДАЧА С СЕРВЕРА
+--   Скрипт раз в несколько секунд спрашивает сервер (панель на ПК),
+--   есть ли заказ для этого аккаунта. Сервер отдаёт фрукт и ник
+--   покупателя, скрипт ждёт покупателя на сервере Roblox, выдаёт
+--   фрукт через стол и сообщает результат. Все запросы — обычный GET,
+--   поэтому работает и через request(), и через game:HttpGet.
+----------------------------------------------------------------
+local HttpService = game:GetService("HttpService")
+
+local function urlEncode(str)
+    return (tostring(str):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end))
+end
+
+local function getRequestFn()
+    local candidates = {
+        rawget(genv, "request"), rawget(genv, "http_request"),
+        (type(syn) == "table" and syn.request) or nil,
+        (type(http) == "table" and http.request) or nil,
+        (type(fluxus) == "table" and fluxus.request) or nil,
+    }
+    if type(request) == "function" then table.insert(candidates, 1, request) end
+    if type(http_request) == "function" then table.insert(candidates, 2, http_request) end
+    for _, fn in ipairs(candidates) do
+        if type(fn) == "function" then return fn end
+    end
+    return nil
+end
+
+-- GET-запрос к серверу автовыдачи. Возвращает таблицу из JSON или nil, ошибка
+local function serverGet(path, params)
+    local base = tostring(CONFIG.Server.Url or ""):gsub("/+$", "")
+    if base == "" then return nil, "не указан адрес сервера" end
+    local q = {}
+    for k, v in pairs(params or {}) do
+        table.insert(q, urlEncode(k) .. "=" .. urlEncode(v))
+    end
+    local url = base .. path .. "?" .. table.concat(q, "&")
+
+    local body, code
+    local reqFn = getRequestFn()
+    if reqFn then
+        local ok, res = pcall(reqFn, { Url = url, Method = "GET" })
+        if ok and type(res) == "table" then
+            body, code = res.Body, tonumber(res.StatusCode)
+        end
+    end
+    if body == nil then
+        local ok, res = pcall(function() return game:HttpGet(url) end)
+        if not ok then return nil, "сервер недоступен: " .. tostring(res) end
+        body, code = res, 200
+    end
+    if code and code == 403 then return nil, "неверный ключ аккаунта (скопируй его в панели)" end
+    if code and (code < 200 or code >= 300) then return nil, "ответ сервера " .. tostring(code) end
+    local okJ, data = pcall(function() return HttpService:JSONDecode(body) end)
+    if not okJ or type(data) ~= "table" then return nil, "сервер вернул не JSON" end
+    return data
+end
+
+local function serverReport(orderId, status, msg)
+    for _ = 1, 3 do
+        local data = serverGet("/agent/report", {
+            key = CONFIG.Server.Key, order = orderId, status = status, msg = tostring(msg or ""):sub(1, 250),
+        })
+        if data then return data.ok end
+        task.wait(2)
+    end
+    logError("Не удалось сообщить серверу результат заказа #" .. tostring(orderId))
+    return false
+end
+
+local function saveServerSettings()
+    if type(writefile) ~= "function" then return end
+    pcall(writefile, CONFIG.Server.SaveFile, HttpService:JSONEncode({ url = CONFIG.Server.Url, key = CONFIG.Server.Key }))
+end
+
+local function loadServerSettings()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+    local ok, exists = pcall(isfile, CONFIG.Server.SaveFile)
+    if not ok or not exists then return end
+    local okR, raw = pcall(readfile, CONFIG.Server.SaveFile)
+    if not okR then return end
+    local okJ, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if okJ and type(data) == "table" then
+        if type(data.url) == "string" and data.url ~= "" then CONFIG.Server.Url = data.url end
+        if type(data.key) == "string" then CONFIG.Server.Key = data.key end
+    end
+end
+
+-- "Dragon" -> "Dragon-Dragon" (так фрукт называется в инвентаре)
+local function toInternalFruit(name)
+    name = tostring(name or "")
+    if name:match("^(.+)%-%1$") then return name end
+    return name .. "-" .. name
+end
+
+-- Только точное совпадение Username: выдаём строго тому, кто купил
+local function findExactPlayer(nick)
+    local q = tostring(nick or ""):lower()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Name:lower() == q then return p end
+    end
+    return nil
+end
+
+local function inventoryForServer()
+    local ok, inv = pcall(getFruitInventory)
+    if not ok or type(inv) ~= "table" then return nil end
+    local okJ, json = pcall(function() return HttpService:JSONEncode(inv) end)
+    return okJ and json or nil
+end
+
+local function serverStillMine(myLoop)
+    return ServerMode.enabled and ServerMode.loopId == myLoop
+end
+
+local function runServerJob(order, myLoop)
+    ServerMode.busy = true
+    ServerMode.order = order
+    ServerMode.cancelled = false
+    local fruitInternal = toInternalFruit(order.fruit)
+    log(("Заказ #%s: %s → %s"):format(tostring(order.id), tostring(order.fruit), tostring(order.nick)), CONFIG.Colors.Accent)
+
+    -- 1. Ждём покупателя на нашем сервере Roblox
+    local buyer
+    local t0 = os.clock()
+    while serverStillMine(myLoop) and not ServerMode.cancelled do
+        buyer = findExactPlayer(order.nick)
+        if buyer then break end
+        local left = CONFIG.Server.BuyerJoinTimeout - (os.clock() - t0)
+        if left <= 0 then break end
+        ServerMode.statusText = "жду " .. tostring(order.nick) .. " на сервере"
+        setStatus(("Заказ #%s: жду %s на сервере (%d c)"):format(tostring(order.id), tostring(order.nick), math.ceil(left)), CONFIG.Colors.Accent)
+        task.wait(1)
+    end
+
+    if ServerMode.cancelled then
+        log("Заказ #" .. tostring(order.id) .. " снят в панели", CONFIG.Colors.Warn)
+    elseif not buyer then
+        if serverStillMine(myLoop) then
+            serverReport(order.id, "failed", "покупатель не зашёл на сервер за " .. math.floor(CONFIG.Server.BuyerJoinTimeout / 60) .. " мин")
+        else
+            serverReport(order.id, "failed", "автовыдача выключена на аккаунте")
+        end
+    else
+        -- 2. Выдаём тем же циклом, что и в ручном режиме
+        serverReport(order.id, "trading", buyer.Name)
+        local waitSec = tonumber(UI.WaitBox and UI.WaitBox.Text or "") or CONFIG.WaitPerTable
+        if waitSec < CONFIG.MinWaitPerTable then waitSec = CONFIG.MinWaitPerTable end
+        Runtime.fruit = fruitInternal
+        Runtime.buyer = buyer
+        Runtime.waitPerTable = waitSec
+        Runtime.visited = {}
+        Runtime.currentTable = nil
+        Runtime.mySeat = nil
+        Runtime.lastError = nil
+        Runtime.lastResult = nil
+        Runtime.stopRequested = false
+        Runtime.running = true
+        Runtime.runId += 1
+        local myRunId = Runtime.runId
+        ServerMode.statusText = "выдаю " .. tostring(order.fruit) .. " → " .. buyer.Name
+        if UI.BuyerBox then UI.BuyerBox.Text = buyer.Name end
+        if UI.SelectedLabel then UI.SelectedLabel.Text = fruitInternal end
+        log(("Покупатель %s на сервере, выдаю %s"):format(buyer.Name, fruitInternal), CONFIG.Colors.Good)
+
+        task.delay(CONFIG.Server.JobTimeout, function()
+            if Runtime.running and Runtime.runId == myRunId then
+                Runtime.lastError = "не успели выдать за " .. math.floor(CONFIG.Server.JobTimeout / 60) .. " мин"
+                logError(Runtime.lastError)
+                stopWork(true)
+            end
+        end)
+
+        local ok, e = pcall(runMachine, myRunId)
+        if not ok and e ~= STOP_SIGNAL then
+            Runtime.lastError = Runtime.lastError or tostring(e)
+        end
+        Runtime.running = false
+
+        if ServerMode.cancelled then
+            log("Заказ #" .. tostring(order.id) .. " снят в панели во время выдачи", CONFIG.Colors.Warn)
+        elseif Runtime.lastResult == "done" then
+            serverReport(order.id, "done", buyer.Name)
+        else
+            local reason = Runtime.lastError
+            if not reason and buyer.Parent ~= Players then reason = "покупатель вышел с сервера" end
+            if not reason and not serverStillMine(myLoop) then reason = "остановлено вручную" end
+            serverReport(order.id, "failed", reason or "выдача прервана")
+        end
+        standUp()
+    end
+
+    ServerMode.busy = false
+    ServerMode.order = nil
+    ServerMode.statusText = ""
+    ServerMode.lastInv = 0 -- после выдачи сразу отправим свежий инвентарь
+end
+
+local function serverLoop(myLoop)
+    local lastErr = nil
+    while serverStillMine(myLoop) do
+        local idle = not ServerMode.busy and not Runtime.running
+        local params = {
+            key = CONFIG.Server.Key,
+            want = idle and 1 or 0,
+            user = LocalPlayer.Name,
+            place = tostring(game.PlaceId),
+            server = tostring(game.JobId),
+            status = idle and "свободен" or (ServerMode.statusText ~= "" and ServerMode.statusText or "занят"),
+            wait = math.floor(CONFIG.Server.BuyerJoinTimeout / 60),
+        }
+        if idle and os.clock() - ServerMode.lastInv >= CONFIG.Server.InventoryEvery then
+            local inv = inventoryForServer()
+            if inv then
+                params.fruits_json = inv
+                ServerMode.lastInv = os.clock()
+            end
+        end
+
+        local data, err = serverGet("/agent/poll", params)
+        if not serverStillMine(myLoop) then break end
+        if not data then
+            if err ~= lastErr then logError("Сервер автовыдачи: " .. tostring(err)) end
+            lastErr = err
+            if UI.ServerBtn then UI.ServerBtn.Text = "Автовыдача с сервера: нет связи" end
+        else
+            if lastErr ~= nil or (UI.ServerBtn and UI.ServerBtn.Text ~= "Автовыдача с сервера: ВКЛ") then
+                log("Связь с сервером есть, аккаунт: " .. tostring(data.account), CONFIG.Colors.Good)
+            end
+            lastErr = nil
+            if UI.ServerBtn then UI.ServerBtn.Text = "Автовыдача с сервера: ВКЛ" end
+            if data.warn and data.warn ~= "" then
+                logError(data.warn)
+            end
+            local order = data.order
+            if type(order) == "table" and order.id then
+                if idle then
+                    task.spawn(function()
+                        local ok, e = pcall(runServerJob, order, myLoop)
+                        if not ok then
+                            logError("Сбой выдачи заказа: " .. tostring(e))
+                            ServerMode.busy = false
+                            ServerMode.order = nil
+                        end
+                    end)
+                end
+            elseif ServerMode.busy and ServerMode.order then
+                -- заказ сняли или вернули в очередь в панели
+                ServerMode.cancelled = true
+                if Runtime.running then stopWork(true) end
+            elseif idle then
+                setStatus("Автовыдача: жду заказы", CONFIG.Colors.SubText)
+            end
+        end
+        task.wait(CONFIG.Server.PollInterval)
+    end
+end
+
+local function setServerMode(on)
+    if on then
+        if Runtime.running then
+            setStatus("Сначала останови ручную выдачу", CONFIG.Colors.Warn)
+            return
+        end
+        CONFIG.Server.Url = (UI.ServerUrlBox and UI.ServerUrlBox.Text ~= "" and UI.ServerUrlBox.Text) or CONFIG.Server.Url
+        CONFIG.Server.Key = (UI.ServerKeyBox and UI.ServerKeyBox.Text) or CONFIG.Server.Key
+        CONFIG.Server.Url = CONFIG.Server.Url:gsub("^%s+", ""):gsub("%s+$", "")
+        CONFIG.Server.Key = CONFIG.Server.Key:gsub("^%s+", ""):gsub("%s+$", "")
+        if CONFIG.Server.Key == "" then
+            setStatus("Вставь ключ аккаунта из панели", CONFIG.Colors.Bad)
+            return
+        end
+        saveServerSettings()
+        ServerMode.enabled = true
+        ServerMode.loopId += 1
+        ServerMode.lastInv = 0
+        local myLoop = ServerMode.loopId
+        log("Автовыдача с сервера включена: " .. CONFIG.Server.Url, CONFIG.Colors.Accent)
+        if UI.ServerBtn then
+            UI.ServerBtn.Text = "Автовыдача с сервера: подключаюсь…"
+            UI.ServerBtn.TextColor3 = CONFIG.Colors.Good
+        end
+        task.spawn(function()
+            local ok, e = pcall(serverLoop, myLoop)
+            if not ok then logError("Автовыдача: " .. tostring(e)) end
+        end)
+    else
+        local was = ServerMode.enabled
+        ServerMode.enabled = false
+        ServerMode.loopId += 1
+        if UI.ServerBtn then
+            UI.ServerBtn.Text = "Автовыдача с сервера: ВЫКЛ"
+            UI.ServerBtn.TextColor3 = CONFIG.Colors.SubText
+        end
+        if was then log("Автовыдача с сервера выключена", CONFIG.Colors.Warn) end
     end
 end
 
@@ -2064,7 +2393,7 @@ local function buildGui()
         BackgroundColor3 = C.Background,
         BorderSizePixel = 0,
         Position = UDim2.new(0, 60, 0, 80),
-        Size = UDim2.new(0, 340, 0, 560),
+        Size = UDim2.new(0, 340, 0, 620),
         Active = true,
     }, gui)
     corner(main, 10)
@@ -2119,6 +2448,20 @@ local function buildGui()
     }, main)
     make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
     UI.Content = content
+
+    -- Блок автовыдачи с сервера (сверху окна)
+    loadServerSettings()
+    makeLabel("Автовыдача с сервера: адрес и ключ аккаунта из панели", content, -4)
+    UI.ServerUrlBox = makeBox("http://127.0.0.1:8000", content, -3, CONFIG.Server.Url)
+    UI.ServerKeyBox = makeBox("ключ аккаунта (панель → Аккаунты → Ключ)", content, -2, CONFIG.Server.Key)
+    local serverBtn = makeButton("Автовыдача с сервера: ВЫКЛ", content, C.Panel, -1)
+    serverBtn.TextSize = 13
+    serverBtn.TextColor3 = C.SubText
+    UI.ServerBtn = serverBtn
+    serverBtn.MouseButton1Click:Connect(function()
+        local ok, e = pcall(setServerMode, not ServerMode.enabled)
+        if not ok then logError("Автовыдача: " .. tostring(e)) end
+    end)
 
     makeLabel("Фрукт из инвентаря", content, 1)
     local fruitList = make("ScrollingFrame", {
@@ -2222,6 +2565,7 @@ local function buildGui()
         if not ok then logError("Старт: " .. tostring(e)) end
     end)
     stopBtn.MouseButton1Click:Connect(function()
+        pcall(setServerMode, false)
         local ok, e = pcall(stopWork)
         if not ok then logError("Стоп: " .. tostring(e)) end
     end)
@@ -2231,7 +2575,7 @@ local function buildGui()
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         content.Visible = not minimized
-        main.Size = minimized and UDim2.new(0, 340, 0, 34) or UDim2.new(0, 340, 0, 560)
+        main.Size = minimized and UDim2.new(0, 340, 0, 34) or UDim2.new(0, 340, 0, 620)
         minBtn.Text = minimized and "+" or "–"
     end)
     closeBtn.MouseButton1Click:Connect(function()
@@ -2262,6 +2606,7 @@ end
 -- 18. ЗАПУСК
 ----------------------------------------------------------------
 local function destroy()
+    pcall(setServerMode, false)
     pcall(stopWork, true)
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     Connections = {}

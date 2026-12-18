@@ -1,0 +1,269 @@
+"""Хранилище на SQLite: настройки, аккаунты Roblox, заказы, исходящие сообщения."""
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+
+DATA_DIR = os.environ.get("AUTOGIVE_DATA", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
+DB_PATH = os.path.join(DATA_DIR, "autogive.db")
+
+# Статусы заказа
+AWAITING_NICK = "awaiting_nick"   # ждём ник Roblox от покупателя
+NEEDS_FRUIT = "needs_fruit"       # не поняли, какой фрукт, нужно указать в панели
+QUEUED = "queued"                 # в очереди на выдачу
+ASSIGNED = "assigned"             # взят аккаунтом, ждём покупателя в игре
+TRADING = "trading"               # покупатель в игре, идёт трейд
+DONE = "done"
+FAILED = "failed"
+CANCELLED = "cancelled"
+ACTIVE = (AWAITING_NICK, NEEDS_FRUIT, QUEUED, ASSIGNED, TRADING)
+
+DEFAULT_SETTINGS = {
+    "panel_password": "",
+    "playerok_enabled": "0",
+    "playerok_cookies": "",
+    "playerok_user_agent": "",
+    "playerok_proxy": "",
+    "playerok_mark_sent": "1",
+    "check_nick_roblox": "1",
+    "agent_offline_after": "60",
+    "msg_greeting": (
+        "Привет! Спасибо за покупку: {fruit} 🍏\n"
+        "Выдача автоматическая. Напиши одним сообщением свой ник в Roblox (Username, не отображаемое имя)."
+    ),
+    "msg_bad_nick": "Не похоже на ник Roblox 🤔 Напиши только ник (Username), например: Player_123",
+    "msg_nick_not_found": "Ник {nick} в Roblox не найден. Проверь написание и пришли ещё раз.",
+    "msg_queued": "Принято! Ник: {nick}. Ты в очереди на выдачу (перед тобой: {position}). Я напишу, когда бот будет готов.",
+    "msg_unknown_fruit": "Принято! Ник: {nick}. Продавец уточнит заказ и бот начнёт выдачу.",
+    "msg_assigned": (
+        "Бот готов выдать {fruit} 🎁\n"
+        "1. Зайди в Blox Fruits на этот сервер: {link}\n"
+        "2. Аккаунт бота: {account}\n"
+        "3. Подойди к торговому столу, где сидит бот, и сядь напротив. Трейд откроется сам, ничего не клади, просто прими.\n"
+        "Жду {wait} мин."
+    ),
+    "msg_done": "Готово ✅ {fruit} выдан на аккаунт {nick}. Подтверди, пожалуйста, заказ и оставь отзыв 🙏",
+    "msg_failed": "Не получилось выдать автоматически ({reason}). Продавец скоро свяжется с тобой.",
+}
+
+_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+
+
+def now() -> float:
+    return time.time()
+
+
+def conn() -> sqlite3.Connection:
+    global _conn
+    if _conn is None:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _init(_conn)
+    return _conn
+
+
+def _init(c: sqlite3.Connection):
+    c.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            agent_key TEXT NOT NULL UNIQUE,
+            join_link TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            enabled INTEGER DEFAULT 1,
+            fruits TEXT DEFAULT '{}',
+            last_seen REAL DEFAULT 0,
+            place_id TEXT DEFAULT '',
+            server_id TEXT DEFAULT '',
+            status_text TEXT DEFAULT '',
+            created_at REAL
+        );
+        CREATE TABLE IF NOT EXISTS orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT NOT NULL,
+            external_id TEXT,
+            chat_id TEXT,
+            buyer TEXT DEFAULT '',
+            item_title TEXT DEFAULT '',
+            fruit TEXT,
+            nick TEXT,
+            status TEXT NOT NULL,
+            account_id INTEGER,
+            error TEXT DEFAULT '',
+            attempts INTEGER DEFAULT 0,
+            history TEXT DEFAULT '[]',
+            created_at REAL,
+            updated_at REAL,
+            assigned_at REAL,
+            done_at REAL,
+            UNIQUE(platform, external_id)
+        );
+        CREATE TABLE IF NOT EXISTS outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            order_id INTEGER,
+            created_at REAL,
+            sent_at REAL,
+            tries INTEGER DEFAULT 0,
+            error TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            created_at REAL,
+            done_at REAL,
+            tries INTEGER DEFAULT 0,
+            error TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            keyword TEXT NOT NULL,
+            fruit TEXT NOT NULL
+        );
+        """
+    )
+
+
+def rows(sql: str, args=()) -> list[dict]:
+    with _lock:
+        return [dict(r) for r in conn().execute(sql, args).fetchall()]
+
+
+def row(sql: str, args=()) -> dict | None:
+    r = rows(sql, args)
+    return r[0] if r else None
+
+
+def execute(sql: str, args=()) -> int:
+    with _lock:
+        cur = conn().execute(sql, args)
+        return cur.lastrowid
+
+
+# ---------- настройки ----------
+def get_setting(key: str) -> str:
+    r = row("SELECT value FROM settings WHERE key=?", (key,))
+    if r is None:
+        return DEFAULT_SETTINGS.get(key, "")
+    return r["value"]
+
+
+def set_setting(key: str, value: str):
+    execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+
+def all_settings() -> dict:
+    out = dict(DEFAULT_SETTINGS)
+    for r in rows("SELECT key,value FROM settings"):
+        out[r["key"]] = r["value"]
+    return out
+
+
+# ---------- аккаунты ----------
+def new_agent_key() -> str:
+    return secrets.token_urlsafe(18)
+
+
+def add_account(username: str, fruits: dict | None = None, join_link: str = "", note: str = "") -> int:
+    return execute(
+        "INSERT INTO accounts(username,agent_key,join_link,note,fruits,created_at) VALUES(?,?,?,?,?,?)",
+        (username, new_agent_key(), join_link, note, json.dumps(fruits or {}, ensure_ascii=False), now()),
+    )
+
+
+def account_by_key(key: str) -> dict | None:
+    if not key:
+        return None
+    return row("SELECT * FROM accounts WHERE agent_key=?", (key,))
+
+
+def account_online(acc: dict) -> bool:
+    return now() - (acc.get("last_seen") or 0) <= float(get_setting("agent_offline_after") or 60)
+
+
+def account_fruits(acc: dict) -> dict:
+    try:
+        return json.loads(acc.get("fruits") or "{}")
+    except ValueError:
+        return {}
+
+
+# ---------- заказы ----------
+def order(order_id: int) -> dict | None:
+    return row("SELECT * FROM orders WHERE id=?", (order_id,))
+
+
+def add_history(order_id: int, text: str):
+    with _lock:
+        o = order(order_id)
+        if not o:
+            return
+        h = json.loads(o["history"] or "[]")
+        h.append([now(), text])
+        execute("UPDATE orders SET history=?, updated_at=? WHERE id=?", (json.dumps(h[-50:], ensure_ascii=False), now(), order_id))
+
+
+def update_order(order_id: int, note: str | None = None, **fields):
+    if fields:
+        fields["updated_at"] = now()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        execute(f"UPDATE orders SET {cols} WHERE id=?", (*fields.values(), order_id))
+    if note:
+        add_history(order_id, note)
+
+
+def create_order(platform: str, external_id: str | None, chat_id: str | None, buyer: str, item_title: str,
+                 fruit: str | None, nick: str | None, status: str) -> int | None:
+    with _lock:
+        if external_id:
+            ex = row("SELECT id FROM orders WHERE platform=? AND external_id=?", (platform, external_id))
+            if ex:
+                return None
+        oid = execute(
+            "INSERT INTO orders(platform,external_id,chat_id,buyer,item_title,fruit,nick,status,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (platform, external_id, chat_id, buyer, item_title, fruit, nick, status, now(), now()),
+        )
+    add_history(oid, f"Заказ создан ({platform}): «{item_title}»")
+    return oid
+
+
+def queue_position(order_id: int) -> int:
+    r = row("SELECT COUNT(*) AS n FROM orders WHERE status=? AND id<?", (QUEUED, order_id))
+    return r["n"] if r else 0
+
+
+def status_after_nick(fruit: str | None) -> str:
+    return QUEUED if fruit else NEEDS_FRUIT
+
+
+# ---------- исходящие сообщения и действия на площадке ----------
+def send_to_buyer(o: dict, text: str):
+    if not o.get("chat_id") or not text:
+        return
+    execute("INSERT INTO outbox(platform,chat_id,text,order_id,created_at) VALUES(?,?,?,?,?)",
+            (o["platform"], o["chat_id"], text, o["id"], now()))
+
+
+def platform_action(platform: str, kind: str, payload: dict):
+    execute("INSERT INTO actions(platform,kind,payload,created_at) VALUES(?,?,?,?)",
+            (platform, kind, json.dumps(payload), now()))
+
+
+def template(key: str, **kw) -> str:
+    text = get_setting(key)
+    try:
+        return text.format(**kw)
+    except (KeyError, IndexError, ValueError):
+        return text
