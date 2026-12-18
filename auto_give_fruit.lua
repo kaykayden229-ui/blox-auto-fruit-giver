@@ -71,6 +71,8 @@ local CONFIG = {
     RemotesFolder     = "Remotes",
     CommRemote        = "CommF_",
     InventoryCommand  = "getInventory",
+    -- Запасные команды инвентаря (пробуются по порядку, если основная не дала фруктов)
+    InventoryCommandsFallback = { "getInventoryFruits", "GetFruits" },
 
     -- Remote трейда. В разных версиях это может быть отдельный RemoteFunction/RemoteEvent
     -- (например "TradeFunction"/"TradeEvent") или команды через CommF_.
@@ -110,6 +112,10 @@ local CONFIG = {
     -- Инвентарь
     ------------------------------------------------------------
     FruitTypes = { ["Blox Fruit"] = true, ["Fruit"] = true }, -- значения поля Type у фруктов
+    -- Если Type не из списка выше, но содержит слово "fruit" (регистр не важен), тоже считаем фруктом
+    FruitTypeContains = "fruit",
+    -- Показывать фрукты из Backpack (физические, не в хранилище). Обычно их НЕЛЬЗЯ положить в трейд, поэтому выкл.
+    IncludeBackpackFruits = false,
 
     ------------------------------------------------------------
     -- Торговые столы (ПРОВЕРЬ через Dex)
@@ -384,29 +390,60 @@ end
 ----------------------------------------------------------------
 -- 8. ИНВЕНТАРЬ
 ----------------------------------------------------------------
+-- Является ли элемент инвентаря фруктом
+local function isFruitItem(item, typ, name)
+    if typ ~= nil then
+        if CONFIG.FruitTypes[typ] then return true end
+        if CONFIG.FruitTypeContains and tostring(typ):lower():find(CONFIG.FruitTypeContains, 1, true) then return true end
+        return false
+    end
+    -- Type не задан: в списке, который отдаёт getInventoryFruits, все элементы — фрукты
+    return item.__fromFruitsCommand == true or tostring(name):match("^(%a+)%-%1$") ~= nil
+end
+
+-- Разбор ответа сервера в { [имя] = количество }
+local function parseInventory(inv, fromFruitsCommand)
+    local fruits = {}
+    if type(inv) ~= "table" then return fruits end
+    for key, item in pairs(inv) do
+        if type(item) == "table" then
+            local name = item.Name or item.name
+            local typ = item.Type or item.type
+            if fromFruitsCommand then item.__fromFruitsCommand = true end
+            if name and isFruitItem(item, typ, name) then
+                local count = tonumber(item.Count or item.count or item.Amount or item.amount) or 1
+                if count > 0 then
+                    fruits[name] = (fruits[name] or 0) + count
+                end
+            end
+        elseif type(key) == "string" and type(item) == "number" and fromFruitsCommand then
+            -- формат { ["Flame-Flame"] = 2 }
+            if item > 0 then fruits[key] = (fruits[key] or 0) + item end
+        end
+    end
+    return fruits
+end
+
+local lastRawInventory = nil -- последний сырой ответ сервера (для диагностики)
+
 -- Возвращает таблицу { [имя фрукта] = количество }
 local function getFruitInventory()
     local fruits = {}
 
-    -- Способ 1: CommF_:InvokeServer("getInventory")
-    local ok, inv = invokeComm(CONFIG.InventoryCommand)
-    if ok and type(inv) == "table" then
-        for _, item in pairs(inv) do
-            if type(item) == "table" then
-                local name = item.Name or item.name
-                local typ = item.Type or item.type
-                if name and (CONFIG.FruitTypes[typ] or (typ == nil and tostring(name):match("^(%a+)%-%1$"))) then
-                    local count = tonumber(item.Count or item.count or item.Amount) or 1
-                    fruits[name] = (fruits[name] or 0) + count
-                end
-            end
+    -- Способ 1: CommF_:InvokeServer("getInventory") и запасные команды
+    local commands = { CONFIG.InventoryCommand }
+    for _, c in ipairs(CONFIG.InventoryCommandsFallback or {}) do table.insert(commands, c) end
+    for i, cmd in ipairs(commands) do
+        local ok, inv = invokeComm(cmd)
+        if ok and type(inv) == "table" then
+            lastRawInventory = { command = cmd, data = inv }
+            fruits = parseInventory(inv, i > 1)
+            if next(fruits) ~= nil then break end
         end
-    else
-        log("getInventory не ответил (" .. tostring(inv) .. "), пробую Backpack", CONFIG.Colors.Warn)
     end
 
-    -- Способ 2 (запасной): физические фрукты-инструменты в Backpack/Character
-    if next(fruits) == nil then
+    -- Способ 2 (выкл. по умолчанию): физические фрукты в Backpack/Character
+    if CONFIG.IncludeBackpackFruits then
         local containers = { LocalPlayer:FindFirstChildOfClass("Backpack"), LocalPlayer.Character }
         for _, cont in ipairs(containers) do
             if cont then
@@ -1227,6 +1264,7 @@ Handlers[State.TRADING] = function(myRunId)
 
     local function abort(reason, nextState)
         log(reason, CONFIG.Colors.Bad)
+        if nextState == State.ERROR then Runtime.lastError = reason end
         pcall(TradeAPI.cancel)
         standUp()
         return nextState or State.GOTO_TABLE
@@ -1514,6 +1552,119 @@ local function stopWork(silent)
 end
 
 ----------------------------------------------------------------
+-- 16.5 ДИАГНОСТИКА (кнопка "Диагностика": копирует отчёт в буфер обмена)
+----------------------------------------------------------------
+local function dumpValue(v, depth, out, indent)
+    indent = indent or ""
+    if type(v) ~= "table" then
+        table.insert(out, indent .. tostring(v))
+        return
+    end
+    if depth <= 0 then table.insert(out, indent .. "{...}") return end
+    for k, val in pairs(v) do
+        if type(val) == "table" then
+            table.insert(out, indent .. tostring(k) .. " = {")
+            dumpValue(val, depth - 1, out, indent .. "  ")
+            table.insert(out, indent .. "}")
+        else
+            table.insert(out, indent .. tostring(k) .. " = " .. tostring(val) .. " (" .. typeof(val) .. ")")
+        end
+    end
+end
+
+local function dumpGuiTree(root, depth, out, indent)
+    indent = indent or ""
+    if depth < 0 then return end
+    for _, c in ipairs(root:GetChildren()) do
+        local extra = ""
+        if c:IsA("TextLabel") or c:IsA("TextButton") or c:IsA("TextBox") then
+            extra = ' text="' .. tostring(c.Text):sub(1, 40) .. '"'
+        end
+        if c:IsA("GuiObject") then
+            extra = extra .. (c.Visible and "" or " [hidden]")
+        end
+        table.insert(out, indent .. c.Name .. " <" .. c.ClassName .. ">" .. extra)
+        dumpGuiTree(c, depth - 1, out, indent .. "  ")
+    end
+end
+
+local function runDiagnostics()
+    local out = { "=== AutoFruit diagnostics ===" }
+
+    -- Инвентарь: сырые ответы всех команд
+    local commands = { CONFIG.InventoryCommand }
+    for _, c in ipairs(CONFIG.InventoryCommandsFallback or {}) do table.insert(commands, c) end
+    for _, cmd in ipairs(commands) do
+        local ok, inv = invokeComm(cmd)
+        table.insert(out, "--- CommF_('" .. cmd .. "') ok=" .. tostring(ok) .. " type=" .. type(inv))
+        if ok and type(inv) == "table" then
+            local n = 0
+            for k, item in pairs(inv) do
+                n += 1
+                if n <= 8 then
+                    table.insert(out, "[" .. tostring(k) .. "]")
+                    dumpValue(item, 2, out, "  ")
+                end
+            end
+            table.insert(out, "всего элементов: " .. n)
+        elseif not ok then
+            table.insert(out, tostring(inv))
+        end
+    end
+    local parsed = getFruitInventory()
+    table.insert(out, "--- распознано как фрукты:")
+    for name, cnt in pairs(parsed) do table.insert(out, "  " .. name .. " x" .. cnt) end
+
+    -- Remotes
+    local folder = getRemotesFolder()
+    table.insert(out, "--- ReplicatedStorage." .. CONFIG.RemotesFolder .. ":")
+    if folder then
+        for _, r in ipairs(folder:GetChildren()) do
+            if r:IsA("RemoteFunction") or r:IsA("RemoteEvent") then
+                table.insert(out, "  " .. r.Name .. " <" .. r.ClassName .. ">")
+            end
+        end
+    end
+
+    -- Окно трейда (открой трейд перед нажатием, чтобы увидеть структуру)
+    local win = getTradeWindow()
+    table.insert(out, "--- окно трейда: " .. (win and win:GetFullName() or "не найдено по CONFIG.TradeGui.WindowNames"))
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, sg in ipairs(pg:GetChildren()) do
+            for _, d in ipairs(sg:GetDescendants()) do
+                if d:IsA("GuiObject") and d.Visible and d.Name:lower():find("trade") then
+                    table.insert(out, "кандидат: " .. d:GetFullName())
+                end
+            end
+        end
+    end
+    if win then
+        dumpGuiTree(win, 5, out, "  ")
+        local st = readTradeState()
+        local names = {}
+        for _, p in ipairs(st.partners) do table.insert(names, p.Name) end
+        table.insert(out, "собеседник: " .. (#names > 0 and table.concat(names, ", ") or "НЕ прочитан"))
+        table.insert(out, "моя сторона найдена=" .. tostring(st.mySideFound) .. ": " .. table.concat(st.myTexts, " | "))
+        table.insert(out, "его сторона найдена=" .. tostring(st.theirSideFound) .. ": " .. table.concat(st.theirTexts, " | "))
+    end
+
+    -- Столы
+    local okT, tables = pcall(getTradeTables)
+    table.insert(out, "--- столов найдено: " .. (okT and #tables or ("ошибка " .. tostring(tables))))
+
+    local text = table.concat(out, "\n")
+    print(text)
+    local copied = false
+    if type(setclipboard) == "function" then
+        copied = pcall(setclipboard, text)
+    elseif type(toclipboard) == "function" then
+        copied = pcall(toclipboard, text)
+    end
+    log("Диагностика: " .. (copied and "скопирована в буфер обмена" or "выведена в консоль (F9)"), CONFIG.Colors.Accent)
+end
+
+----------------------------------------------------------------
 -- 17. GUI
 ----------------------------------------------------------------
 local GUI_NAME = "AutoFruitGiverGui"
@@ -1760,7 +1911,17 @@ local function buildGui()
     UI.SelectedLabel.TextColor3 = C.Text
     UI.SelectedLabel.Font = Enum.Font.Gotham
 
-    local refreshBtn = makeButton("Обновить инвентарь", content, C.Panel, 4)
+    local toolsRow = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 }, content)
+    local refreshBtn = makeButton("Обновить инвентарь", toolsRow, C.Panel, 0, UDim2.new(0.6, -3, 1, 0))
+    local diagBtn = makeButton("Диагностика", toolsRow, C.Panel, 0, UDim2.new(0.4, -3, 1, 0))
+    diagBtn.Position = UDim2.new(0.6, 3, 0, 0)
+    diagBtn.TextSize = 13
+    diagBtn.MouseButton1Click:Connect(function()
+        task.spawn(function()
+            local ok, e = pcall(runDiagnostics)
+            if not ok then logError("Диагностика: " .. tostring(e)) end
+        end)
+    end)
 
     makeLabel("Ник покупателя (Username или DisplayName)", content, 5)
     UI.BuyerBox = makeBox("например: Player123", content, 6)
