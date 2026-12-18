@@ -9,7 +9,9 @@ import traceback
 
 import logic
 import outbox
+import stock_sync
 import store as S
+import tg
 
 log = logging.getLogger("autogive.playerok")
 PLATFORM = "playerok"
@@ -28,6 +30,7 @@ def _save_cookies(cookies: dict):
 def _session_ended():
     state["error"] = "Playerok завершил сессию: зайди на сайт заново и вставь новые cookies в настройках панели"
     log.error(state["error"])
+    tg.notify("problem", "❗ " + state["error"], dedupe_key="pok-session", dedupe_sec=3600)
 
 
 def _connect():
@@ -60,7 +63,8 @@ def _handle_event(acc, event):
         item = getattr(deal, "item", None)
         title = getattr(item, "name", "") or ""
         chat_id = event.chat.id if event.chat else (deal.chat.id if getattr(deal, "chat", None) else None)
-        logic.on_new_order(PLATFORM, deal.id, chat_id, getattr(buyer, "username", "") or "", title)
+        logic.on_new_order(PLATFORM, deal.id, chat_id, getattr(buyer, "username", "") or "", title,
+                           lot_id=getattr(item, "id", None))
     elif t is EventTypes.NEW_MESSAGE:
         msg = event.message
         if not msg or not msg.text or not msg.user or msg.user.id == acc.id:
@@ -98,6 +102,7 @@ def _run():
             state.update(running=True, username=acc.username or "", error="", started_at=time.time())
             log.info("Playerok: вошли как %s", acc.username)
             threading.Thread(target=_outbox_worker, args=(acc, stop), daemon=True).start()
+            threading.Thread(target=stock_sync.loop, args=(PLATFORM, stock_sync.sync_playerok, acc, stop), daemon=True).start()
             listener = EventListener(acc)
             for event in listener.listen(get_new_review_events=False):
                 try:
@@ -111,6 +116,7 @@ def _run():
         except Exception as e:  # noqa: BLE001
             state.update(running=False, error=f"{type(e).__name__}: {e}")
             log.error("Playerok упал: %s", traceback.format_exc())
+            tg.notify("problem", f"❗ Playerok отключился: {e}", dedupe_key="pok-down", dedupe_sec=3600)
         finally:
             stop.set()
         state["running"] = False

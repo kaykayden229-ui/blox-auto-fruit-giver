@@ -206,6 +206,15 @@
       </div>
       <div class="card"><h2>Правила</h2><div id="rules"></div></div>
       <div class="card">
+        <h2>Наличие на площадках</h2>
+        <label class="check"><input type="checkbox" id="s_autohide_enabled"> Снимать товар с продажи, когда фрукт кончился, и возвращать, когда он появился</label>
+        <p class="muted" style="margin:0 0 4px">FunPay: бот выключает лот, когда свободных фруктов этого вида 0, и включает обратно те лоты, которые выключил сам.<br>
+        Playerok: проданный товар сам уходит в «Проданные». Бот выставляет его снова (только бесплатное размещение), пока на аккаунтах есть свободный фрукт. Активные товары бот не удаляет: если их больше, чем фруктов, придёт предупреждение.</p>
+        <label class="f">Проверять каждые, секунд</label>
+        <div class="row"><input id="s_autohide_interval" style="width:100px"><button class="btn primary save">Сохранить</button></div>
+        <div id="lots" style="margin-top:16px"></div>
+      </div>
+      <div class="card">
         <h2>Проверить название</h2>
         <div class="row"><input id="testTitle" placeholder="Вставь название товара с площадки" style="flex:1"><span id="testResult" class="chip">—</span></div>
       </div>
@@ -247,7 +256,23 @@
     <section id="tab-messages">
       <div class="head"><h1>Сообщения покупателю</h1></div>
       <div class="card">
+        <h2>Автоответы</h2>
+        <label class="check"><input type="checkbox" id="s_autoreply_enabled"> Отвечать покупателям автоматически, если в сообщении есть одно из слов</label>
+        <div class="row"><span class="muted">Не повторять один и тот же ответ в чате чаще, чем раз в</span><input id="s_autoreply_cooldown" style="width:80px"><span class="muted">сек</span><button class="btn primary save">Сохранить</button></div>
+        <p class="faint">В ответе можно писать {status} (статус заказа простыми словами), {link}, {account}, {fruit}, {nick}, {position}.</p>
+        <div id="autoreplies"></div>
+        <div class="card" style="background:var(--panel2);margin:14px 0 0">
+          <h2>Новый автоответ</h2>
+          <input id="arKeys" class="wide" placeholder="Слова через запятую: когда, скоро, долго">
+          <textarea id="arAnswer" style="min-height:60px;margin-top:8px;font-family:inherit;font-size:14px" placeholder="Текст ответа"></textarea>
+          <div class="row" style="margin-top:8px"><button class="btn primary" id="arAdd">Добавить</button></div>
+        </div>
+        <label class="f">Проверить: что ответит бот на сообщение</label>
+        <div class="row"><input id="arTest" placeholder="например: когда выдадут?" style="flex:1"><span id="arTestRes" class="chip">—</span></div>
+      </div>
+      <div class="card">
         <p class="muted" style="margin-top:0">Подстановки: <code>{fruit}</code> <code>{nick}</code> <code>{link}</code> <code>{account}</code> <code>{position}</code> <code>{wait}</code> <code>{reason}</code></p>
+        <h2>Сообщения по ходу заказа</h2>
         <div id="msgFields"></div>
       </div>
       <div class="row"><button class="btn primary save">Сохранить</button></div>
@@ -260,6 +285,22 @@
         <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
         <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
         <input id="s_agent_offline_after" style="width:120px">
+      </div>
+      <div class="card">
+        <h2>Уведомления в Telegram</h2>
+        <ol class="steps">
+          <li>В Telegram открой <b>@BotFather</b>, отправь <code>/newbot</code> и скопируй токен.</li>
+          <li>Вставь токен ниже, открой своего нового бота и нажми <b>Start</b>.</li>
+          <li>Нажми «Найти мой чат», затем «Проверить».</li>
+        </ol>
+        <label class="f">Токен бота</label>
+        <input id="s_tg_token" class="wide" type="password">
+        <div class="row" style="margin-top:10px"><button class="btn" id="tgFind">Найти мой чат</button><button class="btn" id="tgTest">Проверить</button><span class="muted" id="tgChat"></span></div>
+        <label class="f">Присылать</label>
+        <label class="check"><input type="checkbox" id="s_tg_on_new"> Новые заказы</label>
+        <label class="check"><input type="checkbox" id="s_tg_on_done"> Успешные выдачи</label>
+        <label class="check"><input type="checkbox" id="s_tg_on_problem"> Проблемы: не выдано, не понял фрукт, площадка отключилась</label>
+        <label class="check"><input type="checkbox" id="s_tg_on_stock"> Наличие: товар снят или возвращён в продажу</label>
       </div>
       <div class="card">
         <h2>Уведомления в этом браузере</h2>
@@ -296,6 +337,8 @@ const MSG_KEYS = [
 ];
 const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
+const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
+  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -484,8 +527,29 @@ function renderRules() {
     : `<div class="muted">Правил нет, работает автоопределение.</div>`;
 }
 
+function renderLots() {
+  if (!S.lots.length) { $("#lots").innerHTML = `<div class="muted">Товары появятся здесь после первой проверки площадки.</div>`; return; }
+  $("#lots").innerHTML = `<table><thead><tr><th>Площадка</th><th>Товар</th><th>Фрукт</th><th>Свободно</th><th>Состояние</th></tr></thead><tbody>${S.lots.map((l) => {
+    const free = l.fruit ? (S.available[l.fruit] || 0) : null;
+    return `<tr><td>${platTag(l.platform)}</td><td>${esc(l.title)}</td><td class="fruit">${esc(l.fruit || "—")}</td>
+      <td>${free === null ? '<span class="faint">—</span>' : `<span class="chip ${free > 0 ? "good" : "bad"}">${Math.max(free, 0)}</span>`}</td>
+      <td class="muted">${esc(l.state)}<div class="faint">${esc(ago(l.updated_at))}</div></td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+
+function renderAutoreplies() {
+  const a = document.activeElement;
+  if (a && a.dataset && a.dataset.ar !== undefined) return; // не мешаем редактировать
+  $("#autoreplies").innerHTML = S.autoreplies.length ? S.autoreplies.map((r) => `<div style="border-top:1px solid var(--line);padding:12px 0">
+      <div class="row"><input data-ar="${r.id}" data-f="keywords" value="${esc(r.keywords)}" style="flex:1">
+        <label class="check" style="margin:0"><input type="checkbox" data-ar="${r.id}" data-f="enabled" ${r.enabled ? "checked" : ""}> вкл</label>
+        <button class="btn sm danger" data-ardel="${r.id}">Удалить</button></div>
+      <textarea data-ar="${r.id}" data-f="answer" style="min-height:54px;margin-top:6px;font-family:inherit;font-size:14px">${esc(r.answer)}</textarea></div>`).join("")
+    : `<div class="muted">Автоответов нет.</div>`;
+}
+
 function render() {
-  renderSide(); renderDash(); renderOrders(); renderAccounts(); renderRules();
+  renderSide(); renderDash(); renderOrders(); renderAccounts(); renderRules(); renderLots(); renderAutoreplies();
   $("#loaderLine").textContent = `loadstring(game:HttpGet("${S.server_url}/script.lua"))()`;
   $("#fruitList").innerHTML = S.fruit_names.map((f) => `<option value="${esc(f)}">`).join("");
   for (const [k, id] of [["playerok", "#pokState"], ["funpay", "#fpState"]]) { const s = platState(k); $(id).innerHTML = `<span class="dot ${s.dot}"></span>${esc(s.text)}`; }
@@ -493,11 +557,14 @@ function render() {
 
 function fillSettings() {
   const s = S.settings;
-  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled"]) $("#s_" + k).checked = s[k] === "1";
+  for (const k of CHECKS) $("#s_" + k).checked = s[k] === "1";
   $("#s_playerok_cookies").value = ""; $("#s_playerok_cookies").placeholder = s.playerok_cookies ? "Cookies сохранены. Вставь новые, чтобы заменить." : "token=eyJhbGciOi...; __ddg5_=...";
   $("#s_funpay_golden_key").value = ""; $("#s_funpay_golden_key").placeholder = s.funpay_golden_key ? "Сохранён. Вставь новый, чтобы заменить." : "";
   $("#s_playerok_user_agent").value = s.playerok_user_agent; $("#s_playerok_proxy").value = s.playerok_proxy; $("#s_funpay_user_agent").value = s.funpay_user_agent;
   $("#s_agent_offline_after").value = s.agent_offline_after; $("#s_panel_password").value = "";
+  $("#s_autohide_interval").value = s.autohide_interval; $("#s_autoreply_cooldown").value = s.autoreply_cooldown;
+  $("#s_tg_token").value = ""; $("#s_tg_token").placeholder = s.tg_token ? "Сохранён. Вставь новый, чтобы заменить." : "123456:ABC...";
+  $("#tgChat").textContent = s.tg_chat_id ? "чат: " + s.tg_chat_id : "чат не выбран";
   $("#msgFields").innerHTML = MSG_KEYS.map(([k, label]) => `<label class="f">${esc(label)}</label><textarea id="s_${k}" style="min-height:64px;font-family:inherit;font-size:14px">${esc(s[k])}</textarea>`).join("");
   $("#notifySound").checked = localStorage.getItem("notifySound") !== "0";
   $("#notifyDesktop").checked = localStorage.getItem("notifyDesktop") === "1";
@@ -550,10 +617,16 @@ document.addEventListener("click", async (e) => {
   if (d.toggle) { const a = S.accounts.find((x) => x.id == d.toggle); await api("PATCH", "/api/accounts/" + a.id, { enabled: !a.enabled }); return load(); }
   if (d.del) { if (!confirm("Удалить аккаунт из панели?")) return; await api("DELETE", "/api/accounts/" + d.del); return load(); }
   if (d.rule) { await api("DELETE", "/api/rules/" + d.rule); return load(); }
+  if (d.ardel) { if (!confirm("Удалить автоответ?")) return; await api("DELETE", "/api/autoreplies/" + d.ardel); return load(); }
   if (t.classList.contains("save")) return saveSettings();
 });
 document.addEventListener("change", async (e) => {
   const t = e.target;
+  if (t.dataset && t.dataset.ar !== undefined) {
+    const id = t.dataset.ar, box = (f) => document.querySelector(`[data-ar="${id}"][data-f="${f}"]`);
+    await api("PUT", "/api/autoreplies/" + id, { keywords: box("keywords").value, answer: box("answer").value, enabled: box("enabled").checked });
+    toast("Автоответ сохранён"); t.blur(); return load();
+  }
   if (t.dataset && t.dataset.link !== undefined) { await api("PATCH", "/api/accounts/" + t.dataset.link, { join_link: t.value }); toast("Ссылка сохранена"); t.blur(); load(); }
 });
 $("#orderSearch").addEventListener("input", renderOrders);
@@ -587,6 +660,25 @@ $("#testTitle").addEventListener("input", () => {
     $("#testResult").className = "chip " + (r.fruit ? "good" : "bad"); $("#testResult").textContent = r.fruit ? "→ " + r.fruit : "не распознан";
   }, 300);
 });
+$("#arAdd").onclick = async () => {
+  await api("POST", "/api/autoreplies", { keywords: $("#arKeys").value, answer: $("#arAnswer").value });
+  $("#arKeys").value = ""; $("#arAnswer").value = ""; toast("Автоответ добавлен"); load();
+};
+let arT;
+$("#arTest").addEventListener("input", () => {
+  clearTimeout(arT);
+  arT = setTimeout(async () => {
+    const v = $("#arTest").value.trim(); if (!v) { $("#arTestRes").className = "chip"; $("#arTestRes").textContent = "—"; return; }
+    const r = await api("GET", "/api/autoreply_test?text=" + encodeURIComponent(v));
+    $("#arTestRes").className = "chip " + (r.match ? "good" : "");
+    $("#arTestRes").textContent = r.match ? "ответит: " + r.match.answer.slice(0, 60) + (r.match.answer.length > 60 ? "…" : "") : "без автоответа";
+  }, 300);
+});
+$("#tgFind").onclick = async () => {
+  const r = await api("POST", "/api/telegram/find_chat", { token: $("#s_tg_token").value.trim() });
+  toast("Нашёл чат: " + (r.name || r.id)); S = await api("GET", "/api/state"); fillSettings(); render();
+};
+$("#tgTest").onclick = async () => { await api("POST", "/api/telegram/test"); toast("Отправил проверочное сообщение в Telegram"); };
 $("#notifySound").onchange = (e) => { localStorage.setItem("notifySound", e.target.checked ? "1" : "0"); if (e.target.checked) beep("good"); };
 $("#notifyDesktop").onchange = async (e) => {
   if (e.target.checked && "Notification" in window && Notification.permission !== "granted") {
@@ -597,12 +689,15 @@ $("#notifyDesktop").onchange = async (e) => {
 
 async function saveSettings() {
   const v = {};
-  for (const k of ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled"]) v[k] = $("#s_" + k).checked ? "1" : "0";
+  for (const k of CHECKS) v[k] = $("#s_" + k).checked ? "1" : "0";
   if ($("#s_playerok_cookies").value.trim()) v.playerok_cookies = $("#s_playerok_cookies").value.trim();
   if ($("#s_funpay_golden_key").value.trim()) v.funpay_golden_key = $("#s_funpay_golden_key").value.trim();
   v.playerok_user_agent = $("#s_playerok_user_agent").value.trim(); v.playerok_proxy = $("#s_playerok_proxy").value.trim();
   v.funpay_user_agent = $("#s_funpay_user_agent").value.trim();
   v.agent_offline_after = $("#s_agent_offline_after").value.trim() || "60";
+  v.autohide_interval = $("#s_autohide_interval").value.trim() || "60";
+  v.autoreply_cooldown = $("#s_autoreply_cooldown").value.trim() || "300";
+  if ($("#s_tg_token").value.trim()) v.tg_token = $("#s_tg_token").value.trim();
   if ($("#s_panel_password").value) v.panel_password = $("#s_panel_password").value;
   for (const [k] of MSG_KEYS) v[k] = $("#s_" + k).value;
   const r = await api("POST", "/api/settings", { values: v });

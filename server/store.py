@@ -31,6 +31,16 @@ DEFAULT_SETTINGS = {
     "funpay_golden_key": "",
     "funpay_user_agent": "",
     "check_nick_roblox": "1",
+    "autohide_enabled": "1",
+    "autohide_interval": "60",
+    "tg_token": "",
+    "tg_chat_id": "",
+    "tg_on_new": "1",
+    "tg_on_done": "1",
+    "tg_on_problem": "1",
+    "tg_on_stock": "1",
+    "autoreply_enabled": "1",
+    "autoreply_cooldown": "300",
     "agent_offline_after": "60",
     "msg_greeting": (
         "Привет! Спасибо за покупку: {fruit} 🍏\n"
@@ -67,7 +77,14 @@ def conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _init(_conn)
+        _migrate(_conn)
     return _conn
+
+
+def _migrate(c: sqlite3.Connection):
+    cols = {r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
+    if "lot_id" not in cols:
+        c.execute("ALTER TABLE orders ADD COLUMN lot_id TEXT")
 
 
 def _init(c: sqlite3.Connection):
@@ -129,6 +146,22 @@ def _init(c: sqlite3.Connection):
             tries INTEGER DEFAULT 0,
             error TEXT DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS lots (
+            platform TEXT NOT NULL,
+            lot_id TEXT NOT NULL,
+            title TEXT DEFAULT '',
+            fruit TEXT,
+            state TEXT DEFAULT '',
+            hidden_by_bot INTEGER DEFAULT 0,
+            updated_at REAL,
+            PRIMARY KEY (platform, lot_id)
+        );
+        CREATE TABLE IF NOT EXISTS autoreplies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            keywords TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            enabled INTEGER DEFAULT 1
+        );
         CREATE TABLE IF NOT EXISTS rules (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             keyword TEXT NOT NULL,
@@ -136,6 +169,27 @@ def _init(c: sqlite3.Connection):
         );
         """
     )
+
+
+DEFAULT_AUTOREPLIES = [
+    ("когда, скоро, долго, сколько ждать, где фрукт, где мой, ну что",
+     "Статус твоего заказа: {status}."),
+    ("как зайти, ссылк, какой сервер, не могу зайти, не пускает, сервер полный",
+     "Ссылка на сервер бота: {link}\nЕсли не получается зайти, напиши сюда, продавец поможет."),
+    ("как получить, куда садиться, за стол, какой стол, трейд",
+     "Зайди на сервер бота, подойди к торговому столу, где сидит {account}, и сядь напротив. "
+     "Трейд откроется сам: ничего не клади, просто подтверди."),
+    ("не пришло, не выдали, не получил, обман",
+     "Статус твоего заказа: {status}. Если что-то пошло не так, продавец скоро ответит лично."),
+]
+
+
+def seed_defaults():
+    if get_setting("autoreplies_seeded") != "1":
+        if not rows("SELECT id FROM autoreplies LIMIT 1"):
+            for k, a in DEFAULT_AUTOREPLIES:
+                execute("INSERT INTO autoreplies(keywords, answer) VALUES(?,?)", (k, a))
+        set_setting("autoreplies_seeded", "1")
 
 
 def rows(sql: str, args=()) -> list[dict]:
@@ -200,6 +254,23 @@ def account_fruits(acc: dict) -> dict:
         return json.loads(acc.get("fruits") or "{}")
     except ValueError:
         return {}
+
+
+def stock() -> dict[str, int]:
+    """Сколько каждого фрукта лежит на включённых аккаунтах."""
+    out: dict[str, int] = {}
+    for a in rows("SELECT * FROM accounts WHERE enabled=1"):
+        for f, n in account_fruits(a).items():
+            out[f] = out.get(f, 0) + int(n or 0)
+    return out
+
+
+def available() -> dict[str, int]:
+    """Свободный остаток: лежит на аккаунтах минус уже купленное, но ещё не выданное."""
+    out = stock()
+    for o in rows(f"SELECT fruit FROM orders WHERE fruit IS NOT NULL AND status IN ({','.join('?' * len(ACTIVE))})", ACTIVE):
+        out[o["fruit"]] = out.get(o["fruit"], 0) - 1
+    return out
 
 
 # ---------- заказы ----------

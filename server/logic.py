@@ -5,6 +5,7 @@ import urllib.request
 
 import fruits
 import store as S
+import tg
 
 log = logging.getLogger("autogive")
 
@@ -31,11 +32,17 @@ def rules() -> list[tuple[str, str]]:
 
 
 # ---------- события площадки ----------
-def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item_title: str, amount: int = 1) -> int | None:
+def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item_title: str, amount: int = 1,
+                 lot_id: str | None = None) -> int | None:
     fruit = fruits.detect(item_title, rules())
     oid = S.create_order(platform, external_id, chat_id, buyer, item_title, fruit, None, S.AWAITING_NICK)
     if not oid:
         return None
+    if lot_id:
+        S.execute("UPDATE orders SET lot_id=? WHERE id=?", (str(lot_id), oid))
+    tg.notify("new", f"🛒 Новый заказ #{oid} ({platform}): {fruit or item_title}\nПокупатель: {buyer}")
+    if not fruit:
+        tg.notify("problem", f"⚠️ Заказ #{oid}: не понял, какой фрукт («{item_title}»). Укажи в панели.")
     if amount and amount > 1:
         S.add_history(oid, f"ВНИМАНИЕ: в заказе {amount} шт., бот выдаёт по одной, остальное выдай вручную или добавь заказы")
     if not fruit:
@@ -46,14 +53,78 @@ def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item
     return oid
 
 
+STATUS_TEXT = {
+    S.AWAITING_NICK: "жду твой ник в Roblox, пришли его одним сообщением",
+    S.NEEDS_FRUIT: "продавец уточняет заказ, скоро начнём",
+    S.QUEUED: "в очереди на выдачу, перед тобой: {position}",
+    S.ASSIGNED: "бот ждёт тебя на сервере: {link}",
+    S.TRADING: "идёт выдача, прими трейд",
+    S.DONE: "выдан ✅",
+    S.FAILED: "возникла проблема, продавец скоро ответит",
+    S.CANCELLED: "отменён",
+}
+_reply_cooldown: dict[tuple, float] = {}
+
+
+def _order_vars(o: dict | None) -> dict:
+    if not o:
+        return {"status": "заказ не найден", "fruit": "", "nick": "", "position": "", "link": "пришлю, когда бот будет готов",
+                "account": "бот"}
+    acc = S.row("SELECT * FROM accounts WHERE id=?", (o["account_id"],)) if o.get("account_id") else None
+    link = join_link(acc) if acc else "пришлю, когда бот будет готов"
+    pos = S.queue_position(o["id"])
+    v = {"fruit": o["fruit"] or o["item_title"], "nick": o["nick"] or "", "position": pos, "link": link,
+         "account": acc["username"] if acc else "бот"}
+    v["status"] = STATUS_TEXT.get(o["status"], o["status"]).format(**v)
+    return v
+
+
+def match_autoreply(text: str) -> dict | None:
+    if S.get_setting("autoreply_enabled") != "1":
+        return None
+    low = (text or "").lower()
+    for r in S.rows("SELECT * FROM autoreplies WHERE enabled=1 ORDER BY id"):
+        for kw in r["keywords"].split(","):
+            kw = kw.strip().lower()
+            if kw and kw in low:
+                return r
+    return None
+
+
+def autoreply(platform: str, chat_id: str, text: str, o: dict | None) -> bool:
+    r = match_autoreply(text)
+    if not r:
+        return False
+    key = (platform, chat_id, r["id"])
+    try:
+        cooldown = float(S.get_setting("autoreply_cooldown") or 300)
+    except ValueError:
+        cooldown = 300
+    if S.now() - _reply_cooldown.get(key, 0) < cooldown:
+        return True  # уже отвечали недавно, молчим
+    _reply_cooldown[key] = S.now()
+    try:
+        answer = r["answer"].format(**_order_vars(o))
+    except (KeyError, IndexError, ValueError):
+        answer = r["answer"]
+    S.execute("INSERT INTO outbox(platform,chat_id,text,order_id,created_at) VALUES(?,?,?,?,?)",
+              (platform, chat_id, answer, o["id"] if o else None, S.now()))
+    if o:
+        S.add_history(o["id"], f"Автоответ на «{text[:60]}»")
+    return True
+
+
 def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
     o = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
               (platform, chat_id, S.AWAITING_NICK))
     if not o:
+        last = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? ORDER BY id DESC LIMIT 1", (platform, chat_id))
+        autoreply(platform, chat_id, text, last)
         return
     nick = fruits.parse_nick(text)
     if not nick or nick.lower() in STOP_WORDS:
-        S.send_to_buyer(o, S.template("msg_bad_nick"))
+        if not autoreply(platform, chat_id, text, o):
+            S.send_to_buyer(o, S.template("msg_bad_nick"))
         return
     if S.get_setting("check_nick_roblox") == "1":
         real = roblox_lookup(nick)
@@ -159,6 +230,7 @@ def report(acc: dict, order_id: int, status: str, message: str = "") -> bool:
         S.update_order(order_id, f"ВЫДАНО аккаунтом {acc['username']}. {message}".strip(), status=S.DONE, done_at=S.now())
         o = S.order(order_id)
         S.send_to_buyer(o, S.template("msg_done", fruit=o["fruit"], nick=o["nick"]))
+        tg.notify("done", f"✅ Выдано #{order_id}: {o['fruit']} → {o['nick']} (аккаунт {acc['username']})")
         if o["external_id"]:
             S.platform_action(o["platform"], "mark_sent", {"external_id": o["external_id"], "order_id": order_id})
         # фрукт ушёл: уменьшим остаток, следующий heartbeat всё равно пришлёт точный
@@ -171,6 +243,7 @@ def report(acc: dict, order_id: int, status: str, message: str = "") -> bool:
         S.update_order(order_id, f"Не выдано: {reason}", status=S.FAILED, error=reason)
         o = S.order(order_id)
         S.send_to_buyer(o, S.template("msg_failed", reason=reason, fruit=o["fruit"], nick=o["nick"]))
+        tg.notify("problem", f"❌ Не выдано #{order_id}: {o['fruit']} → {o['nick']}\nПричина: {reason}")
     else:
         S.add_history(order_id, f"{acc['username']}: {status} {message}".strip())
     return True
@@ -187,3 +260,4 @@ def maintenance():
         if acc is None or not S.account_online(acc):
             S.update_order(o["id"], "Аккаунт отключился во время трейда, проверь вручную", status=S.FAILED,
                            error="аккаунт отключился во время трейда")
+            tg.notify("problem", f"❌ Заказ #{o['id']}: аккаунт отключился во время трейда, проверь вручную")

@@ -20,6 +20,7 @@ import funpay_bot
 import logic
 import playerok_bot
 import store as S
+import tg
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autogive")
@@ -92,7 +93,7 @@ def logout(request: Request, response: Response):
 
 
 # ---------------- данные для панели ----------------
-SECRET_SETTINGS = {"panel_password", "playerok_cookies", "funpay_golden_key"}
+SECRET_SETTINGS = {"panel_password", "playerok_cookies", "funpay_golden_key", "tg_token"}
 
 
 def _public_account(a: dict) -> dict:
@@ -156,6 +157,9 @@ def state():
         "accounts": accounts,
         "stock": stock,
         "rules": S.rows("SELECT * FROM rules ORDER BY id"),
+        "autoreplies": S.rows("SELECT * FROM autoreplies ORDER BY id"),
+        "lots": S.rows("SELECT * FROM lots ORDER BY platform, fruit, title"),
+        "available": S.available(),
         "active": [_public_order(o) for o in S.rows(
             f"SELECT * FROM orders WHERE status IN ({','.join('?' * len(S.ACTIVE))}) ORDER BY id", S.ACTIVE)],
         "history": [_public_order(o) for o in S.rows(
@@ -316,6 +320,65 @@ def save_settings(body: SettingsIn):
     return {"ok": True, "note": "Ключи площадок и прокси применятся после перезапуска start.bat"}
 
 
+# ---------------- автоответы ----------------
+class AutoreplyIn(BaseModel):
+    keywords: str
+    answer: str
+    enabled: bool = True
+
+
+@app.post("/api/autoreplies", dependencies=[Depends(panel_auth)])
+def add_autoreply(body: AutoreplyIn):
+    if not body.keywords.strip() or not body.answer.strip():
+        raise HTTPException(400, "Заполни слова и ответ")
+    S.execute("INSERT INTO autoreplies(keywords,answer,enabled) VALUES(?,?,?)", (body.keywords.strip(), body.answer.strip(), int(body.enabled)))
+    return {"ok": True}
+
+
+@app.put("/api/autoreplies/{rid}", dependencies=[Depends(panel_auth)])
+def edit_autoreply(rid: int, body: AutoreplyIn):
+    S.execute("UPDATE autoreplies SET keywords=?, answer=?, enabled=? WHERE id=?", (body.keywords.strip(), body.answer.strip(), int(body.enabled), rid))
+    return {"ok": True}
+
+
+@app.delete("/api/autoreplies/{rid}", dependencies=[Depends(panel_auth)])
+def delete_autoreply(rid: int):
+    S.execute("DELETE FROM autoreplies WHERE id=?", (rid,))
+    return {"ok": True}
+
+
+@app.get("/api/autoreply_test", dependencies=[Depends(panel_auth)])
+def autoreply_test(text: str):
+    r = logic.match_autoreply(text)
+    return {"match": r}
+
+
+# ---------------- Telegram ----------------
+class TgIn(BaseModel):
+    token: str = ""
+
+
+@app.post("/api/telegram/find_chat", dependencies=[Depends(panel_auth)])
+def tg_find_chat(body: TgIn):
+    if body.token.strip():
+        S.set_setting("tg_token", body.token.strip())
+    try:
+        chat = tg.find_chat()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+    S.set_setting("tg_chat_id", chat["id"])
+    return chat
+
+
+@app.post("/api/telegram/test", dependencies=[Depends(panel_auth)])
+def tg_test():
+    try:
+        tg.send_now("✅ Уведомления автовыдачи работают")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не отправилось: {e}")
+    return {"ok": True}
+
+
 # ---------------- API для скрипта в игре ----------------
 # Всё через GET с параметрами: так работает даже game:HttpGet, если в executor'е нет request().
 def agent(key: str) -> dict:
@@ -380,6 +443,8 @@ def _maintenance_loop():
 
 def main():
     S.conn()
+    S.seed_defaults()
+    tg.start()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     playerok_bot.start()
     funpay_bot.start()

@@ -10,7 +10,9 @@ import traceback
 
 import logic
 import outbox
+import stock_sync
 import store as S
+import tg
 
 log = logging.getLogger("autogive.funpay")
 PLATFORM = "funpay"
@@ -73,6 +75,7 @@ def _run():
                 acc.send_message(chat_id, text)
 
             threading.Thread(target=outbox.run, args=(PLATFORM, send, {}, stop), daemon=True).start()
+            threading.Thread(target=stock_sync.loop, args=(PLATFORM, stock_sync.sync_funpay, acc, stop), daemon=True).start()
             runner = Runner(acc)
             for event in runner.listen(requests_delay=4):
                 try:
@@ -84,6 +87,7 @@ def _run():
         except Exception as e:  # noqa: BLE001
             state.update(running=False, error=f"{type(e).__name__}: {e}")
             log.error("FunPay упал: %s", traceback.format_exc())
+            tg.notify("problem", f"❗ FunPay отключился: {e}", dedupe_key="fp-down", dedupe_sec=3600)
         finally:
             stop.set()
         state["running"] = False
