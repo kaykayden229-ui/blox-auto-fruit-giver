@@ -62,7 +62,10 @@ local CONFIG = {
     RequirePayment     = false, -- "Требовать оплату в окне трейда" (меняется в GUI)
     -- В игре есть правило: разница ценности сторон не больше 40% (BottomTitle "Max. 40%").
     -- Отдать фрукт "за ничего" игра может не дать, поэтому предметы покупателя по умолчанию РАЗРЕШЕНЫ.
-    AllowBuyerItems    = true,  -- false: отменять, если покупатель что-то положил (и оплата не требуется)
+    AllowBuyerItems    = true,
+    WaitValueBalance   = true,  -- ждать, пока разница ценности станет допустимой (<= Max, обычно 40%), и только потом жать Accept
+    ValueMaxDefault    = 40,    -- если в BottomTitle не удалось прочитать "Max. N%"
+    ValueWaitTimeout   = 180,   -- сек ожидания, пока покупатель доложит предметы до нужной ценности  -- false: отменять, если покупатель что-то положил (и оплата не требуется)
     StrictPartnerCheck = true,  -- true: НЕ подтверждать, если не удалось прочитать ник собеседника из окна трейда
     StrictItemCheck    = true,  -- true: НЕ подтверждать, если не удалось убедиться, что в моём окне именно нужный фрукт
 
@@ -1065,6 +1068,24 @@ local function readTradeState()
     end
     local bt = win:FindFirstChild(CONFIG.TradeGui.BottomTitle)
     st.bottom = bt and bt.Text or ""
+
+    -- Разница ценности. Сначала из BottomTitle: "Value difference: 100% (Max. 40%)"
+    local diff = tonumber(st.bottom:match("[Dd]ifference:%s*([%d%.]+)%%"))
+    local maxv = tonumber(st.bottom:match("[Mm]ax%.?%s*([%d%.]+)%%")) or CONFIG.ValueMaxDefault
+    -- Запасной расчёт по Value1/Value2 ("Value: $80,000")
+    local function money(name)
+        local l = getInfoChild(win, name)
+        if not l or not l:IsA("TextLabel") then return nil end
+        local digits = l.Text:gsub("[^%d]", "")
+        return tonumber(digits)
+    end
+    local v1, v2 = money("Value1"), money("Value2")
+    st.value1, st.value2 = v1, v2
+    if not diff and v1 and v2 then
+        local hi = math.max(v1, v2)
+        diff = (hi > 0) and (math.abs(v1 - v2) / hi * 100) or 0
+    end
+    st.valueDiff, st.valueMax = diff, maxv
     return st
 end
 
@@ -1460,8 +1481,47 @@ Handlers[State.TRADING] = function(myRunId)
     end
     if st.bottom ~= "" then log("Игра: " .. st.bottom, CONFIG.Colors.SubText) end
 
+    -- 4.5) Ждём, пока разница ценности станет допустимой (обычно <= 40%)
+    if CONFIG.WaitValueBalance then
+        local lastShown = nil
+        local balance = waitUntil(function()
+            local cur = readTradeState()
+            if not cur.open then return "closed" end
+            if not buyerStillSeated() then return "left" end
+            if verifyPartner(cur) == "mismatch" then return "mismatch" end
+            if myOfferHasExtra(cur) then return "my_changed" end
+            if not CONFIG.AllowBuyerItems and not Runtime.requirePayment and #cur.theirTexts > 0 then return "forbidden" end
+            if cur.valueDiff == nil then return "unknown" end
+            local shown = math.floor(cur.valueDiff + 0.5)
+            if shown ~= lastShown then
+                lastShown = shown
+                setStatus(("Жду ценность: разница %d%% (нужно ≤ %d%%)"):format(shown, cur.valueMax), CONFIG.Colors.Warn)
+            end
+            if cur.valueDiff <= cur.valueMax then return "ok" end
+            return nil
+        end, CONFIG.ValueWaitTimeout, myRunId, 0.3)
+
+        if balance == "closed" then return abort("Окно трейда закрылось, пока ждали ценность", State.WAIT_BUYER) end
+        if balance == "left" then return abort("Покупатель ушёл со стола", State.WAIT_BUYER) end
+        if balance == "mismatch" then return abort("Собеседник сменился — отмена") end
+        if balance == "my_changed" then return abort("В моём окне лишний предмет — отмена", State.ERROR) end
+        if balance == "forbidden" then return abort("Покупатель положил предметы, а это запрещено — отмена", State.WAIT_BUYER) end
+        if balance == "unknown" then
+            log("Не удалось прочитать разницу ценности, продолжаю без ожидания", CONFIG.Colors.Warn)
+        elseif balance ~= "ok" then
+            return abort("Покупатель не добрал ценность за " .. CONFIG.ValueWaitTimeout .. " c — отмена", State.WAIT_BUYER)
+        else
+            log("Разница ценности в норме", CONFIG.Colors.Good)
+            sleep(1, myRunId) -- даём окну устояться после последнего изменения
+            tradeStart = os.clock() -- таймаут подтверждения считаем заново
+        end
+    end
+
     -- 5) Финальная проверка перед подтверждением
     st = readTradeState()
+    if CONFIG.WaitValueBalance and st.valueDiff and st.valueDiff > st.valueMax then
+        return abort("Разница ценности снова выше нормы перед Accept — отмена", State.WAIT_BUYER)
+    end
     if not st.open then return abort("Окно трейда закрылось до подтверждения", State.WAIT_BUYER) end
     pv = verifyPartner(st)
     if pv == "mismatch" or (pv == "unknown" and CONFIG.StrictPartnerCheck) then
