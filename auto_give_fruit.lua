@@ -40,7 +40,8 @@ end
 ----------------------------------------------------------------
 local CONFIG = {
     -- Тайминги
-    WaitPerTable      = 30,    -- сек ожидания покупателя на одном столе (по умолчанию, меняется в GUI)
+    WaitPerTable      = 300,   -- сек ожидания покупателя на одном столе (по умолчанию, меняется в GUI)
+    MinWaitPerTable   = 300,   -- минимум, меньше GUI не позволит (5 минут)
     TradeOpenTimeout  = 15,    -- сек ожидания открытия окна трейда после того, как покупатель сел
     TradeTimeout      = 90,    -- сек на весь трейд (от открытия до завершения)
     StreamTimeout     = 10,    -- сек ожидания прогрузки области (StreamingEnabled)
@@ -1532,8 +1533,8 @@ local function startWork()
         return
     end
     local waitSec = tonumber(UI.WaitBox and UI.WaitBox.Text or "")
-    if not waitSec or waitSec < 5 then
-        setStatus("Время ожидания: число от 5 секунд", CONFIG.Colors.Bad)
+    if not waitSec or waitSec < CONFIG.MinWaitPerTable then
+        setStatus("Время ожидания: число от " .. CONFIG.MinWaitPerTable .. " секунд", CONFIG.Colors.Bad)
         return
     end
     if #getTradeTables() == 0 then
@@ -1984,8 +1985,8 @@ local function buildGui()
     makeLabel("Ник покупателя (Username или DisplayName)", content, 5)
     UI.BuyerBox = makeBox("например: Player123", content, 6)
 
-    makeLabel("Время ожидания на одном столе, сек", content, 7)
-    UI.WaitBox = makeBox("30", content, 8, tostring(CONFIG.WaitPerTable))
+    makeLabel("Время ожидания на одном столе, сек (мин. " .. CONFIG.MinWaitPerTable .. ")", content, 7)
+    UI.WaitBox = makeBox(tostring(CONFIG.MinWaitPerTable), content, 8, tostring(CONFIG.WaitPerTable))
 
     -- Переключатель оплаты
     local payBtn = makeButton("", content, C.Panel, 9)
