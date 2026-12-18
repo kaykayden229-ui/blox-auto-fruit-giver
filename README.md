@@ -22,7 +22,7 @@
 ## Запуск на Windows
 
 1. Установи [Python 3.11+](https://www.python.org/downloads/) и при установке отметь **Add Python to PATH**.
-2. Скачай репозиторий (Code → Download ZIP) и распакуй.
+2. Скачай [архив ветки autogive-server](https://github.com/kaykayden229-ui/blox-auto-fruit-giver/archive/refs/heads/autogive-server.zip) и распакуй его целиком (правый клик → «Извлечь все»). Запускать `start.bat` прямо из окна архива нельзя.
 3. Дважды кликни `start.bat`. При первом запуске он сам поставит всё нужное, потом откроет панель.
 4. В панели придумай пароль.
 5. **Настройки → Playerok**: вставь cookies своего аккаунта Playerok и включи бота, затем сохрани и перезапусти `start.bat`.
