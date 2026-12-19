@@ -52,29 +52,38 @@ def _connect():
     return acc
 
 
-def _scan_old_deals(acc, stop):
-    """Оплаченные сделки, которые пришли, пока бот был выключен: просим покупателя написать команду."""
+def _scan_once(acc):
     from playerokapi.enums import ItemDealDirections, ItemDealStatuses
 
+    page = acc.get_deals(statuses=[ItemDealStatuses.PAID, ItemDealStatuses.PENDING],
+                         direction=ItemDealDirections.OUT, count=24)
+    deals = getattr(page, "deals", None) or []
+    found = 0
+    for deal in deals:
+        if S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))) or \
+                S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))):
+            continue
+        if getattr(deal, "chat", None) is None or getattr(deal, "item", None) is None:
+            deal = acc.get_deal(deal.id)  # в списке сделки неполные
+        item = getattr(deal, "item", None)
+        game = getattr(item, "game", None)
+        cat = getattr(item, "category", None)
+        category = " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
+                                             getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
+        chat = getattr(deal, "chat", None)
+        buyer = getattr(deal, "user", None)
+        found += 1 if logic.on_old_deal(PLATFORM, str(deal.id), getattr(chat, "id", None), getattr(buyer, "username", "") or "",
+                                        getattr(item, "name", "") or "", getattr(item, "id", None), category) else 0
+    return len(deals), found
+
+
+def _scan_old_deals(acc, stop):
+    """Оплаченные сделки, которые пришли, пока бот был выключен: просим покупателя написать команду."""
+    logic.rescan_hooks[PLATFORM] = lambda: _scan_once(acc)
     while not stop.is_set():
         try:
-            page = acc.get_deals(statuses=[ItemDealStatuses.PAID, ItemDealStatuses.PENDING],
-                                 direction=ItemDealDirections.OUT, count=24)
-            for deal in getattr(page, "deals", None) or []:
-                if S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))) or \
-                        S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))):
-                    continue
-                if getattr(deal, "chat", None) is None or getattr(deal, "item", None) is None:
-                    deal = acc.get_deal(deal.id)  # в списке сделки неполные
-                item = getattr(deal, "item", None)
-                game = getattr(item, "game", None)
-                cat = getattr(item, "category", None)
-                category = " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
-                                                     getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
-                chat = getattr(deal, "chat", None)
-                buyer = getattr(deal, "user", None)
-                logic.on_old_deal(PLATFORM, str(deal.id), getattr(chat, "id", None), getattr(buyer, "username", "") or "",
-                                  getattr(item, "name", "") or "", getattr(item, "id", None), category)
+            total, found = _scan_once(acc)
+            log.info("Playerok: оплаченных сделок %s, новых для автовыдачи %s", total, found)
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые сделки: %s", traceback.format_exc(limit=2))
         stop.wait(600)
@@ -91,6 +100,7 @@ def _handle_event(acc, event):
             return  # это наша собственная покупка
         item = getattr(deal, "item", None)
         title = getattr(item, "name", "") or ""
+        log.info("Playerok: новая сделка %s: %s", deal.id, title[:80])
         chat_id = event.chat.id if event.chat else (deal.chat.id if getattr(deal, "chat", None) else None)
         game = getattr(item, "game", None)
         cat = getattr(item, "category", None)

@@ -34,6 +34,7 @@ def _handle_event(acc, event):
         if o.buyer_id == acc.id or (o.buyer_username and o.buyer_username == acc.username):
             return  # наша покупка, а не продажа
         title = o.description or ""
+        log.info("FunPay: новый заказ %s от %s: %s", o.id, o.buyer_username, title[:80])
         sub = getattr(o, "subcategory", None)
         category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
         logic.on_new_order(PLATFORM, o.id, str(o.chat_id), o.buyer_username or "", title, getattr(o, "amount", 1) or 1,
@@ -51,19 +52,27 @@ def _handle_event(acc, event):
             logic.on_order_cancelled(PLATFORM, event.order.id, "возврат на FunPay")
 
 
+def _scan_once(acc):
+    _, orders, *_ = acc.get_sales(state="paid", include_closed=False, include_refunded=False)
+    found = 0
+    for o in orders:
+        if o.buyer_id == acc.id:
+            continue
+        sub = getattr(o, "subcategory", None)
+        category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
+        chat = str(o.chat_id) if getattr(o, "chat_id", None) else _chat_key(o.buyer_id, acc.id)
+        found += 1 if logic.on_old_deal(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
+                                        category=category, amount=getattr(o, "amount", 1) or 1) else 0
+    return len(orders), found
+
+
 def _scan_old_orders(acc, stop):
     """Оплаченные заказы, пришедшие, пока бот был выключен: просим покупателя написать команду."""
+    logic.rescan_hooks[PLATFORM] = lambda: _scan_once(acc)
     while not stop.is_set():
         try:
-            _, orders, *_ = acc.get_sales(state="paid", include_closed=False, include_refunded=False)
-            for o in orders:
-                if o.buyer_id == acc.id:
-                    continue
-                sub = getattr(o, "subcategory", None)
-                category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
-                chat = str(o.chat_id) if getattr(o, "chat_id", None) else _chat_key(o.buyer_id, acc.id)
-                logic.on_old_deal(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
-                                  category=category, amount=getattr(o, "amount", 1) or 1)
+            total, found = _scan_once(acc)
+            log.info("FunPay: оплаченных заказов %s, новых для автовыдачи %s", total, found)
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые заказы: %s", traceback.format_exc(limit=2))
         stop.wait(600)

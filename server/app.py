@@ -138,6 +138,8 @@ def _feed(limit: int = 40) -> list:
     for o in S.rows("SELECT id, fruit, nick, platform, history FROM orders ORDER BY updated_at DESC LIMIT 60"):
         for ts, text in json.loads(o["history"] or "[]")[-6:]:
             items.append({"ts": ts, "order": o["id"], "fruit": o["fruit"], "platform": o["platform"], "text": text})
+    for e in S.rows("SELECT * FROM events ORDER BY id DESC LIMIT 40"):
+        items.append({"ts": e["ts"], "order": None, "fruit": None, "platform": e["platform"], "text": e["text"]})
     items.sort(key=lambda x: x["ts"], reverse=True)
     return items[:limit]
 

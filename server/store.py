@@ -65,6 +65,10 @@ DEFAULT_SETTINGS = {
     "join_mode_default": "to_bot",
     "old_orders_enabled": "1",  # оплаченные до запуска бота заказы: попросить покупателя написать команду
     "start_command": "!выдача",
+    "msg_no_order": (
+        "Не нашёл у тебя оплаченного заказа на фрукт Blox Fruits, который бот может выдать сам. "
+        "Если заказ есть, продавец скоро ответит."
+    ),
     "msg_old_order": (
         "Привет! Вижу твой оплаченный заказ: {title}. Автовыдача уже работает 🤖\n"
         "Напиши в этот чат команду {command}, и бот начнёт выдавать твой заказ."
@@ -188,6 +192,12 @@ def _init(c: sqlite3.Connection):
             assigned_at REAL,
             done_at REAL,
             UNIQUE(platform, external_id)
+        );
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL,
+            platform TEXT,
+            text TEXT
         );
         CREATE TABLE IF NOT EXISTS pending (
             platform TEXT NOT NULL,
@@ -411,6 +421,15 @@ def send_to_buyer(o: dict, text: str):
 def platform_action(platform: str, kind: str, payload: dict):
     execute("INSERT INTO actions(platform,kind,payload,created_at) VALUES(?,?,?,?)",
             (platform, kind, json.dumps(payload), now()))
+
+
+def event(platform: str, text: str):
+    """Событие без заказа (пропущенный заказ, команда без заказа и т. п.) — видно в ленте на сводке."""
+    try:
+        execute("INSERT INTO events(ts,platform,text) VALUES(?,?,?)", (now(), platform, text[:300]))
+        execute("DELETE FROM events WHERE id < (SELECT MAX(id) - 300 FROM events)")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def template(key: str, **kw) -> str:
