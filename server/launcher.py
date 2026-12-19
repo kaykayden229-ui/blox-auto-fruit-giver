@@ -380,35 +380,99 @@ def _has_fruit(acc: dict) -> bool:
     return any(int(n or 0) > 0 for n in S.account_fruits(acc).values())
 
 
+def _demand() -> dict[str, int]:
+    """Сколько заказов ждут каждый фрукт. Считаем и тех, кто ещё пишет ник: аккаунт успеет загрузиться."""
+    out: dict[str, int] = {}
+    for o in S.rows("SELECT fruit FROM orders WHERE fruit IS NOT NULL AND account_id IS NULL AND status IN (?,?,?)",
+                    (S.AWAITING_NICK, S.AWAITING_MODE, S.QUEUED)):
+        out[o["fruit"]] = out.get(o["fruit"], 0) + 1
+    return out
+
+
+def _busy(acc: dict) -> bool:
+    return bool(S.row("SELECT id FROM orders WHERE account_id=? AND status IN (?,?) LIMIT 1",
+                      (acc["id"], S.ASSIGNED, S.TRADING)))
+
+
+def _try_launch(acc: dict, reason: str):
+    try:
+        log.info("Запускаю %s: %s", acc["username"], reason)
+        launch(acc["id"])
+    except Exception as e:  # noqa: BLE001
+        procs[acc["id"]] = {**procs.get(acc["id"], {}), "status": "ошибка", "error": str(e), "launched_at": time.time()}
+        tg.notify("problem", f"❗ Не запустился {acc['username']}: {e}",
+                  dedupe_key=f"launchfail:{acc['id']}", dedupe_sec=3600)
+
+
+def _tick_always(accs: list[dict], restart_after: float):
+    only_fruit = S.get_setting("launch_only_with_fruit") == "1"
+    for acc in accs:
+        if S.account_online(acc) or (only_fruit and not _has_fruit(acc)):
+            continue
+        info = procs.get(acc["id"]) or {}
+        if time.time() - (info.get("launched_at") or 0) < restart_after:
+            continue  # ещё загружается
+        if info.get("launched_at"):
+            tg.notify("problem", f"🔄 Аккаунт {acc['username']} без связи, перезапускаю",
+                      dedupe_key=f"restart:{acc['id']}", dedupe_sec=1800)
+        _try_launch(acc, "держу в игре")
+
+
+def _tick_on_demand(accs: list[dict], restart_after: float):
+    """Полная автовыдача: пришёл заказ — запускаем аккаунт с этим фруктом, выдал и без дела — закрываем."""
+    now = time.time()
+    need = _demand()
+    idle_close = float(S.get_setting("idle_close") or 300)
+    # кто уже может закрыть спрос: в сети и свободен, или запускается прямо сейчас
+    for acc in accs:
+        info = procs.get(acc["id"]) or {}
+        have = [f for f, n in S.account_fruits(acc).items() if n > 0]
+        online, busy = S.account_online(acc), _busy(acc)
+        starting = not online and now - (info.get("launched_at") or 0) < restart_after and info.get("status") != "ошибка"
+        wanted = next((f for f in have if need.get(f, 0) > 0), None)
+        if busy or wanted:
+            info["busy_at"] = now
+            procs[acc["id"]] = {**procs.get(acc["id"], {}), **info}
+        if wanted and not busy and (online or starting):
+            need[wanted] -= 1
+    # не хватает аккаунтов — запускаем
+    for acc in accs:
+        if not any(v > 0 for v in need.values()):
+            break
+        info = procs.get(acc["id"]) or {}
+        if S.account_online(acc) or now - (info.get("launched_at") or 0) < restart_after:
+            continue
+        have = [f for f, n in S.account_fruits(acc).items() if n > 0]
+        wanted = next((f for f in have if need.get(f, 0) > 0), None)
+        if not wanted:
+            continue
+        need[wanted] -= 1
+        _try_launch(acc, f"заказ на {wanted}")
+        procs[acc["id"]]["busy_at"] = time.time()
+    # без дела — закрываем окно, которое мы сами открыли
+    for acc in accs:
+        info = procs.get(acc["id"]) or {}
+        if not pid_alive(info.get("pid")):
+            continue
+        if now - (info.get("busy_at") or info.get("launched_at") or now) > idle_close and not _busy(acc):
+            log.info("Закрываю %s: заказов на его фрукт нет", acc["username"])
+            close(acc["id"])
+            procs[acc["id"]]["status"] = "закрыт (нет заказов)"
+
+
 def watchdog():
     while True:
         try:
             if IS_WIN and S.get_setting("autolaunch_enabled") == "1":
                 restart_after = float(S.get_setting("restart_after") or 180)
-                only_fruit = S.get_setting("launch_only_with_fruit") == "1"
-                for acc in S.rows("SELECT * FROM accounts WHERE enabled=1 AND autolaunch=1 AND roblox_cookie!=''"):
-                    if S.account_online(acc):
-                        continue
-                    if only_fruit and not _has_fruit(acc):
-                        continue
-                    info = procs.get(acc["id"]) or {}
-                    since = time.time() - (info.get("launched_at") or 0)
-                    if since < restart_after:
-                        continue  # ещё загружается
-                    if info.get("launched_at"):
-                        log.info("Аккаунт %s без связи, перезапускаю", acc["username"])
-                        tg.notify("problem", f"🔄 Аккаунт {acc['username']} без связи, перезапускаю",
-                                  dedupe_key=f"restart:{acc['id']}", dedupe_sec=1800)
-                    try:
-                        launch(acc["id"])
-                    except Exception as e:  # noqa: BLE001
-                        procs[acc["id"]] = {**procs.get(acc["id"], {}), "status": "ошибка", "error": str(e),
-                                            "launched_at": time.time()}
-                        tg.notify("problem", f"❗ Не запустился {acc['username']}: {e}",
-                                  dedupe_key=f"launchfail:{acc['id']}", dedupe_sec=3600)
+                accs = S.rows("SELECT * FROM accounts WHERE enabled=1 AND autolaunch=1 AND roblox_cookie!=''")
+                if S.get_setting("launch_mode") == "always":
+                    _tick_always(accs, restart_after)
+                else:
+                    _tick_on_demand(accs, restart_after)
         except Exception:  # noqa: BLE001
             log.exception("watchdog")
-        time.sleep(15)
+        time.sleep(10)
 
 
 def start():

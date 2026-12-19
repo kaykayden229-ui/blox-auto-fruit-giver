@@ -51,6 +51,8 @@ DEFAULT_SETTINGS = {
     "launch_gap": "10",
     "restart_after": "180",
     "launch_only_with_fruit": "1",
+    "launch_mode": "on_demand",  # on_demand — запускать аккаунт, когда пришёл заказ на его фрукт; always — держать все в игре
+    "idle_close": "300",         # on_demand: закрывать игру, если аккаунт без дела столько секунд
     "autoreply_cooldown": "300",
     "agent_offline_after": "60",
     "roblox_proxy": "",  # http://127.0.0.1:порт — если Roblox открывается только через VPN/прокси

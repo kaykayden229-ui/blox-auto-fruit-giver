@@ -127,6 +127,11 @@
     <section id="tab-dash" class="on">
       <div class="head"><h1>Сводка</h1><span class="sp"></span><span class="faint" id="updated"></span></div>
       <div class="kpis" id="kpis"></div>
+      <div class="card" id="autoCard">
+        <div class="row" style="margin:0"><h2 style="margin:0">Полная автовыдача</h2><span class="sp"></span><button class="btn primary" id="autoToggle">Включить</button></div>
+        <p class="muted" style="margin:8px 0 10px">Бот сам ловит заказы Blox Fruits, спрашивает ник, запускает аккаунт с нужным фруктом, выдаёт и закрывает игру.</p>
+        <div id="autoReady"></div>
+      </div>
       <div class="grid2">
         <div>
           <div class="card"><h2>Требует внимания</h2><div id="attention"></div></div>
@@ -196,6 +201,12 @@
             </ol>
             <p class="faint" id="notWin" style="display:none">Запуск Roblox работает только когда сервер запущен на Windows.</p>
             <label class="check"><input type="checkbox" id="s_autolaunch_enabled"> Автозапуск: заходить в игру и перезаходить при вылете</label>
+            <label class="f">Когда запускать аккаунты</label>
+            <select id="s_launch_mode">
+              <option value="on_demand">Когда пришёл заказ на их фрукт, а после выдачи закрывать</option>
+              <option value="always">Держать все аккаунты в игре всегда</option>
+            </select>
+            <div class="row" style="margin-top:6px"><span class="muted">Закрывать игру, если аккаунт без дела дольше, с</span><input id="s_idle_close" style="width:70px"></div>
             <label class="check"><input type="checkbox" id="s_launch_only_with_fruit"> Запускать только аккаунты, на которых что-то лежит</label>
             <div class="row"><span class="muted">Место (placeId)</span><input id="s_launch_place_id" style="width:130px">
               <span class="muted">пауза между запусками, с</span><input id="s_launch_gap" style="width:60px"></div>
@@ -382,7 +393,7 @@ const ORDER_FILTERS = [["attention", "Требуют внимания"], ["activ
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
   "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
-const TEXTS = ["roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
+const TEXTS = ["launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -492,7 +503,34 @@ function orderActions(o) {
   return `<div class="row" style="justify-content:flex-end;gap:6px">${a.join("")}</div>`;
 }
 
+function renderAuto() {
+  const on = S.settings.autolaunch_enabled === "1";
+  const accs = S.accounts.filter((a) => a.enabled);
+  const withCookie = accs.filter((a) => a.roblox && a.roblox.has_cookie);
+  const withFruit = withCookie.filter((a) => Object.values(a.fruits || {}).some((n) => n > 0));
+  const plats = ["playerok", "funpay"].filter((k) => S.settings[k + "_enabled"] === "1");
+  const checks = [
+    [S.is_windows, "Сервер запущен на Windows", "Запуск Roblox работает только на Windows"],
+    [plats.length > 0, plats.length ? "Площадки: " + plats.map((p) => PLAT[p] || p).join(", ") : "Площадки: ни одна не включена (вкладка «Площадки»)"],
+    [withFruit.length > 0, `Аккаунтов со входом и фруктом: ${withFruit.length}` + (accs.length > withCookie.length ? `, без входа: ${accs.length - withCookie.length} (нажми «Войти» в «Аккаунты и склад»)` : "")],
+    [true, "Автозапуск скрипта в Saiko настроен (вкладка «Аккаунты и склад» → «Полный автоматизм»)"],
+  ];
+  $("#autoReady").innerHTML = checks.map(([ok, t, bad]) => `<div class="row" style="margin:3px 0"><span class="dot ${ok ? "ok" : "bad"}"></span><span>${esc(ok || !bad ? t : bad)}</span></div>`).join("")
+    + (on ? `<p class="faint" style="margin-top:8px">Включена. ${S.settings.launch_mode === "always" ? "Все аккаунты держатся в игре." : "Аккаунты запускаются под заказ и закрываются после выдачи."}</p>` : "");
+  $("#autoToggle").textContent = on ? "Выключить" : "Включить";
+  $("#autoToggle").className = "btn " + (on ? "" : "primary");
+}
+$("#autoToggle").onclick = async () => {
+  const on = S.settings.autolaunch_enabled === "1";
+  const v = { autolaunch_enabled: on ? "0" : "1" };
+  if (!on && !S.settings.launch_mode) v.launch_mode = "on_demand";
+  await api("POST", "/api/settings", { values: v });
+  toast(on ? "Полная автовыдача выключена" : "Полная автовыдача включена");
+  S = await api("GET", "/api/state"); fillSettings(); render();
+};
+
 function renderDash() {
+  renderAuto();
   const st = S.stats, attn = allOrders().filter(needsAttention);
   const queued = S.active.filter((o) => o.status === "queued").length;
   $("#kpis").innerHTML = [
