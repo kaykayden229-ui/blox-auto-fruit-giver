@@ -20,7 +20,8 @@ def roblox_lookup(nick: str) -> dict | None | bool:
         body = json.dumps({"usernames": [nick], "excludeBannedUsers": True}).encode()
         req = urllib.request.Request("https://users.roblox.com/v1/usernames/users", data=body,
                                      headers={"Content-Type": "application/json", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=8) as r:
+        import launcher
+        with launcher.opener().open(req, timeout=8) as r:
             data = json.loads(r.read().decode()).get("data") or []
         return {"name": data[0]["name"], "id": str(data[0]["id"])} if data else None
     except Exception as e:  # noqa: BLE001

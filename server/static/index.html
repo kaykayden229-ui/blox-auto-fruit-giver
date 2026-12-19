@@ -321,6 +321,9 @@
         <input id="s_category_filter" style="width:220px" placeholder="Blox Fruits">
         <p class="faint">Заказы и товары из других разделов (другие игры) бот не трогает. Оставь пустым, чтобы брать всё.</p>
         <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
+        <label class="f">Прокси для запросов к Roblox</label>
+        <input id="s_roblox_proxy" style="width:260px" placeholder="http://127.0.0.1:10809">
+        <p class="faint">Roblox заблокирован в РФ. Если запросы к Roblox не проходят (ошибка 403 или нет связи), включи VPN на весь компьютер или укажи здесь локальный HTTP-прокси твоего VPN-клиента (в v2rayN/Hiddify/Nekoray он обычно на 127.0.0.1:10809 или :2080).</p>
         <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
         <input id="s_agent_offline_after" style="width:120px">
       </div>
@@ -379,7 +382,7 @@ const ORDER_FILTERS = [["attention", "Требуют внимания"], ["activ
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
   "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
-const TEXTS = ["category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
+const TEXTS = ["roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -713,6 +716,7 @@ $("#accAdd").onclick = async () => {
   if (r.added.length) parts.push("Добавлено: " + r.added.join(", "));
   if (r.skipped.length) parts.push("Пропущено: " + r.skipped.join("; "));
   if (r.ignored) parts.push(`Непонятное в строках не сохранено: ${r.ignored}`);
+  if (r.unchecked_count) parts.push(`Сохранены, но куки не проверены (${r.unchecked_count}): ${r.unchecked[0]}`);
   if (r.logins_queued) parts.push(`Вход по очереди: ${r.logins_queued} акк. Следи за окнами браузера`);
   toast(parts.join(". ") || "Ничего не добавлено");
   if (r.added.length) $("#accText").value = ""; load();

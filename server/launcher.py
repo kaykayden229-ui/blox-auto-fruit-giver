@@ -31,7 +31,7 @@ IS_WIN = sys.platform == "win32"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 # .ROBLOSECURITY: "_|WARNING:...|_" + токен (hex или base64). Двоеточие в токене не встречается,
 # поэтому строка "Ник:Пароль:Куки:Фрукт" разбирается правильно.
-COOKIE_RE = re.compile(r"(_\|WARNING:[^|\s]*\|_[A-Za-z0-9+/=_\-.]+)")
+COOKIE_RE = re.compile(r"(_\|WARNING:[^|\s]*\|_[^\s;:\"'<>,]+)")
 
 # acc_id -> {"pid": int|None, "launched_at": float, "status": str, "error": str}
 procs: dict[int, dict] = {}
@@ -69,7 +69,21 @@ def _request(url: str, cookie: str, data: bytes | None = None, csrf: str | None 
         headers["Content-Type"] = "application/json"
     if csrf:
         headers["X-CSRF-TOKEN"] = csrf
-    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=15)
+    return opener().open(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=15)
+
+
+def opener():
+    """urllib с прокси из настроек (Roblox в РФ заблокирован, запросы можно пустить через VPN/прокси)."""
+    proxy = (S.get_setting("roblox_proxy") or "").strip()
+    if proxy:
+        if "://" not in proxy:
+            proxy = "http://" + proxy
+        return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener()
+
+
+class RobloxUnreachable(Exception):
+    """Roblox не ответил по-нормальному (блокировка, VPN, Cloudflare). Куки при этом могут быть рабочими."""
 
 
 def whoami(cookie: str) -> dict:
@@ -80,7 +94,14 @@ def whoami(cookie: str) -> dict:
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise RuntimeError("куки недействительны или устарели") from e
-        raise
+        try:
+            body = e.read(300).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        hint = " (похоже, Roblox заблокирован в этой сети: включи VPN или укажи прокси в настройках)" if e.code in (403, 451) else ""
+        raise RobloxUnreachable(f"Roblox ответил {e.code}{hint}{': ' + body[:120] if body else ''}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise RobloxUnreachable(f"нет связи с Roblox ({e}): включи VPN или укажи прокси в настройках") from e
 
 
 def presence(cookie: str, user_id: str) -> dict:

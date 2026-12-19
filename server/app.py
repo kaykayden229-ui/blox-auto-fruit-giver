@@ -193,6 +193,7 @@ def add_accounts(body: AccountsIn):
             raise HTTPException(400, f"Не знаю фрукт «{body.fruit}»")
         default_fr = {fruits.canonical(body.fruit): 1}
     logins: list[tuple[int, str, str]] = []
+    unchecked: list[str] = []
     for line in body.text.splitlines():
         if not line.strip():
             continue
@@ -215,7 +216,7 @@ def add_accounts(body: AccountsIn):
                 try:
                     line = launcher.whoami(cookie)["name"] + " " + line
                 except Exception as e:  # noqa: BLE001
-                    skipped.append(f"куки не подошли ({e})")
+                    skipped.append(f"не узнал ник по куки: {e}. Напиши строку как Ник:Пароль:Куки")
                     continue
         nick, fr, unknown = fruits.parse_account_line(line)
         if not nick:
@@ -232,8 +233,8 @@ def add_accounts(body: AccountsIn):
             except RuntimeError as e:
                 skipped.append(f"{nick}: {e}")
                 continue
-            except Exception:  # noqa: BLE001  нет связи с Roblox — сохраним, проверим при запуске
-                pass
+            except Exception as e:  # noqa: BLE001  Roblox недоступен — сохраним, проверим при запуске
+                unchecked.append(f"{nick}: {e}")
         ignored += len(unknown)  # непонятные куски не сохраняем и не показываем
         ex = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (nick,))
         if ex:
@@ -261,7 +262,8 @@ def add_accounts(body: AccountsIn):
         for acc_id, nick, pw in logins:
             queued += 1 if launcher.browser_login(acc_id, nick, pw) else 0
     logins.clear()
-    return {"added": added, "skipped": skipped, "ignored": ignored, "logins_queued": queued}
+    return {"added": added, "skipped": skipped, "ignored": ignored, "logins_queued": queued,
+            "unchecked": unchecked[:3], "unchecked_count": len(unchecked)}
 
 
 class AccountPatch(BaseModel):
