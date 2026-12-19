@@ -237,7 +237,42 @@ def _after_ready(o: dict):
         S.send_to_buyer(o, S.template("msg_unknown_fruit", nick=o["nick"]))
 
 
+def _is_command(text: str) -> bool:
+    cmd = (S.get_setting("start_command") or "!выдача").strip().lower().lstrip("!/")
+    t = (text or "").strip().lower().lstrip("!/").strip(" .")
+    return bool(cmd) and t == cmd
+
+
+def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title: str,
+                lot_id: str | None = None, category: str | None = None, amount: int = 1) -> bool:
+    """Заказ оплачен, пока бота не было. Не начинаем сами, а просим покупателя написать команду.
+    True — написали покупателю."""
+    if S.get_setting("old_orders_enabled") != "1" or not chat_id:
+        return False
+    if S.row("SELECT id FROM orders WHERE platform=? AND external_id=?", (platform, str(external_id))):
+        return False
+    if S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (platform, str(external_id))):
+        return False
+    if not section_ok(category, title):
+        return False
+    S.execute("INSERT INTO pending(platform,external_id,chat_id,buyer,title,lot_id,category,amount,notified_at) "
+              "VALUES(?,?,?,?,?,?,?,?,?)",
+              (platform, str(external_id), str(chat_id), buyer, title, lot_id, category, amount, S.now()))
+    S.execute("INSERT INTO outbox(platform,chat_id,text,order_id,created_at) VALUES(?,?,?,?,?)",
+              (platform, str(chat_id), S.template("msg_old_order", title=title, command=S.get_setting("start_command") or "!выдача",
+                                                   buyer=buyer), None, S.now()))
+    log.info("Старый заказ %s %s: попросил покупателя написать команду", platform, external_id)
+    return True
+
+
 def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
+    if _is_command(text):
+        p = S.row("SELECT * FROM pending WHERE platform=? AND chat_id=? ORDER BY notified_at LIMIT 1", (platform, chat_id))
+        if p:
+            S.execute("DELETE FROM pending WHERE platform=? AND external_id=?", (platform, p["external_id"]))
+            on_new_order(platform, p["external_id"], p["chat_id"], p["buyer"] or "", p["title"] or "",
+                         p["amount"] or 1, p["lot_id"], p["category"])
+            return
     oo = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
                (platform, chat_id, S.AWAITING_OFFER))
     if oo:

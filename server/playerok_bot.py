@@ -52,6 +52,34 @@ def _connect():
     return acc
 
 
+def _scan_old_deals(acc, stop):
+    """Оплаченные сделки, которые пришли, пока бот был выключен: просим покупателя написать команду."""
+    from playerokapi.enums import ItemDealDirections, ItemDealStatuses
+
+    while not stop.is_set():
+        try:
+            page = acc.get_deals(statuses=[ItemDealStatuses.PAID, ItemDealStatuses.PENDING],
+                                 direction=ItemDealDirections.OUT, count=24)
+            for deal in getattr(page, "deals", None) or []:
+                if S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))) or \
+                        S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))):
+                    continue
+                if getattr(deal, "chat", None) is None or getattr(deal, "item", None) is None:
+                    deal = acc.get_deal(deal.id)  # в списке сделки неполные
+                item = getattr(deal, "item", None)
+                game = getattr(item, "game", None)
+                cat = getattr(item, "category", None)
+                category = " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
+                                                     getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
+                chat = getattr(deal, "chat", None)
+                buyer = getattr(deal, "user", None)
+                logic.on_old_deal(PLATFORM, str(deal.id), getattr(chat, "id", None), getattr(buyer, "username", "") or "",
+                                  getattr(item, "name", "") or "", getattr(item, "id", None), category)
+        except Exception:  # noqa: BLE001
+            log.warning("Не проверил старые сделки: %s", traceback.format_exc(limit=2))
+        stop.wait(600)
+
+
 def _handle_event(acc, event):
     from playerokapi.enums import EventTypes
 
@@ -107,6 +135,7 @@ def _run():
             state.update(running=True, username=acc.username or "", error="", started_at=time.time())
             log.info("Playerok: вошли как %s", acc.username)
             threading.Thread(target=_outbox_worker, args=(acc, stop), daemon=True).start()
+            threading.Thread(target=_scan_old_deals, args=(acc, stop), daemon=True).start()
             threading.Thread(target=stock_sync.loop, args=(PLATFORM, stock_sync.sync_playerok, acc, stop), daemon=True).start()
             listener = EventListener(acc)
             for event in listener.listen(get_new_review_events=False):

@@ -63,6 +63,12 @@ DEFAULT_SETTINGS = {
     "category_filter": "Blox Fruits",   # заказы и товары только из этого раздела площадки (пусто = все)
     "join_mode": "ask",          # ask | to_bot | to_buyer
     "join_mode_default": "to_bot",
+    "old_orders_enabled": "1",  # оплаченные до запуска бота заказы: попросить покупателя написать команду
+    "start_command": "!выдача",
+    "msg_old_order": (
+        "Привет! Вижу твой оплаченный заказ: {title}. Автовыдача уже работает 🤖\n"
+        "Напиши в этот чат команду {command}, и бот начнёт выдавать твой заказ."
+    ),
     "offer_enabled": "1",       # спрашивать, какие фрукты покупатель положит в трейд (правило 40%)
     "offer_ratio": "0.6",
     "offer_eat": "1",           # после трейда бот съедает фрукты покупателя по одному       # с его стороны нужно не меньше этой доли цены фрукта (40% разницы -> 0.6)
@@ -182,6 +188,18 @@ def _init(c: sqlite3.Connection):
             assigned_at REAL,
             done_at REAL,
             UNIQUE(platform, external_id)
+        );
+        CREATE TABLE IF NOT EXISTS pending (
+            platform TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            chat_id TEXT,
+            buyer TEXT,
+            title TEXT,
+            lot_id TEXT,
+            category TEXT,
+            amount INTEGER DEFAULT 1,
+            notified_at REAL,
+            PRIMARY KEY (platform, external_id)
         );
         CREATE TABLE IF NOT EXISTS outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

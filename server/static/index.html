@@ -335,6 +335,8 @@
         </select>
         <p class="faint">Чтобы бот мог зайти к покупателю, у аккаунтов должны быть куки (вкладка «Аккаунты и склад»), а у покупателя открыты приглашения. Если зайти не вышло за 3 минуты, бот пришлёт покупателю ссылку на свой сервер. Если покупатель не ответил за 10 минут, выбирается вариант:</p>
         <select id="s_join_mode_default"><option value="to_bot">покупатель заходит к боту</option><option value="to_buyer">бот заходит к покупателю</option></select>
+        <label class="check"><input type="checkbox" id="s_old_orders_enabled"> Заказы, оплаченные до запуска бота: написать покупателю, чтобы он прислал команду</label>
+        <div class="row"><span class="muted">Команда для старта выдачи</span><input id="s_start_command" style="width:120px" placeholder="!выдача"></div>
         <label class="check"><input type="checkbox" id="s_offer_enabled"> Правило 40%: перед выдачей спрашивать, какие свои фрукты покупатель положит в трейд</label>
         <label class="check"><input type="checkbox" id="s_offer_eat"> После трейда бот съедает фрукты покупателя по одному</label>
         <div class="row"><span class="muted">С его стороны нужно не меньше доли цены фрукта</span><input id="s_offer_ratio" style="width:70px"></div>
@@ -398,15 +400,15 @@ const MSG_KEYS = [
   ["msg_unknown_fruit", "Ник принят, фрукт не распознан"], ["msg_assigned", "Бот готов, ссылка на сервер"],
   ["msg_ask_mode", "Вопрос: кто к кому заходит"], ["msg_bad_mode", "Если ответил не цифрой"],
   ["msg_assigned_to_buyer", "Бот идёт к покупателю"],
-  ["msg_ask_offer", "Правило 40%: какие фрукты положишь"], ["msg_offer_low", "Правило 40%: фруктов мало"],
+  ["msg_old_order", "Старый оплаченный заказ: напиши команду"], ["msg_ask_offer", "Правило 40%: какие фрукты положишь"], ["msg_offer_low", "Правило 40%: фруктов мало"],
   ["msg_offer_none", "Правило 40%: фруктов нет"], ["msg_offer_ok", "Правило 40%: принято"], ["msg_cant_join_buyer", "Не получилось зайти к покупателю"],
   ["msg_done", "Выдано"], ["msg_failed", "Не получилось выдать"],
 ];
 const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
-  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit", "auto_register", "offer_enabled", "offer_eat"];
-const TEXTS = ["offer_ratio", "launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
+  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit", "auto_register", "offer_enabled", "offer_eat", "old_orders_enabled"];
+const TEXTS = ["start_command", "offer_ratio", "launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

@@ -51,6 +51,24 @@ def _handle_event(acc, event):
             logic.on_order_cancelled(PLATFORM, event.order.id, "возврат на FunPay")
 
 
+def _scan_old_orders(acc, stop):
+    """Оплаченные заказы, пришедшие, пока бот был выключен: просим покупателя написать команду."""
+    while not stop.is_set():
+        try:
+            _, orders, *_ = acc.get_sales(state="paid", include_closed=False, include_refunded=False)
+            for o in orders:
+                if o.buyer_id == acc.id:
+                    continue
+                sub = getattr(o, "subcategory", None)
+                category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
+                chat = str(o.chat_id) if getattr(o, "chat_id", None) else _chat_key(o.buyer_id, acc.id)
+                logic.on_old_deal(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
+                                  category=category, amount=getattr(o, "amount", 1) or 1)
+        except Exception:  # noqa: BLE001
+            log.warning("Не проверил старые заказы: %s", traceback.format_exc(limit=2))
+        stop.wait(600)
+
+
 def _run():
     while True:
         if S.get_setting("funpay_enabled") != "1":
@@ -79,6 +97,7 @@ def _run():
 
             threading.Thread(target=outbox.run, args=(PLATFORM, send, {}, stop), daemon=True).start()
             threading.Thread(target=stock_sync.loop, args=(PLATFORM, stock_sync.sync_funpay, acc, stop), daemon=True).start()
+            threading.Thread(target=_scan_old_orders, args=(acc, stop), daemon=True).start()
             runner = Runner(acc)
             for event in runner.listen(requests_delay=4):
                 try:
