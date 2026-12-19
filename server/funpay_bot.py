@@ -69,6 +69,13 @@ def _handle_event(acc, event):
             logic.on_order_cancelled(PLATFORM, event.order.id, "возврат на FunPay")
 
 
+def _ts(d) -> float | None:
+    try:
+        return d.timestamp() if d else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _paid_after_start(o) -> bool:
     d = getattr(o, "date", None)
     started = state.get("started_at") or 0
@@ -98,7 +105,8 @@ def _scan_once(acc):
                 found += 1
                 continue
         found += 1 if logic.on_old_deal(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
-                                        category=category, amount=getattr(o, "amount", 1) or 1) else 0
+                                        category=category, amount=getattr(o, "amount", 1) or 1,
+                                        paid_at=_ts(getattr(o, "date", None))) else 0
     return len(orders), found
 
 

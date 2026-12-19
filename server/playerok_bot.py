@@ -76,7 +76,7 @@ def _scan_once(acc):
         buyer = getattr(deal, "user", None)
         found += 1 if logic.on_old_deal(PLATFORM, str(deal.id), getattr(chat, "id", None), getattr(buyer, "username", "") or "",
                                         getattr(item, "name", "") or "", getattr(item, "id", None), category,
-                                        nick=_deal_nick(deal)) else 0
+                                        nick=_deal_nick(deal), paid_at=_iso_ts(getattr(deal, "created_at", None))) else 0
     return len(deals), found
 
 
@@ -90,6 +90,17 @@ def _scan_old_deals(acc, stop):
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые сделки: %s", traceback.format_exc(limit=2))
         stop.wait(120)
+
+
+def _iso_ts(v) -> float | None:
+    """Дата сделки Playerok ('2026-12-19T10:00:00.000Z') в секундах."""
+    if not v:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def _deal_nick(deal) -> str:

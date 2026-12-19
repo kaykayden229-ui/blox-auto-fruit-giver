@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "category_filter": "Blox Fruits",   # заказы и товары только из этого раздела площадки (пусто = все)
     "join_mode": "ask",          # ask | to_bot | to_buyer
     "join_mode_default": "to_bot",
+    "old_orders_hours": "24",    # старые оплаченные заказы берём, только если оплачены не раньше, чем столько часов назад
     "old_orders_enabled": "1",  # оплаченные до запуска бота заказы: попросить покупателя написать команду
     "start_command": "!выдача",
     "msg_no_order": (

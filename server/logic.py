@@ -296,7 +296,8 @@ def revive_order(o: dict, why: str) -> None:
 
 
 def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title: str,
-                lot_id: str | None = None, category: str | None = None, amount: int = 1, nick: str = "") -> bool:
+                lot_id: str | None = None, category: str | None = None, amount: int = 1, nick: str = "",
+                paid_at: float | None = None) -> bool:
     """Заказ оплачен, пока бота не было (или бот его пропустил). Не начинаем сами, а просим покупателя
     написать команду. True — написали покупателю."""
     ex = S.row("SELECT * FROM orders WHERE platform=? AND external_id=?", (platform, str(external_id)))
@@ -309,6 +310,15 @@ def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title
     if S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (platform, str(external_id))):
         _report(platform, external_id, buyer, title, category, "ждём, когда покупатель напишет команду")
         return False
+    try:
+        max_h = float(S.get_setting("old_orders_hours") or 24)
+    except ValueError:
+        max_h = 24.0
+    if paid_at and max_h > 0 and S.now() - paid_at > max_h * 3600:
+        _report(platform, external_id, buyer, title, category,
+                f"оплачен больше {max_h:g} ч назад ({int((S.now() - paid_at) // 3600)} ч): бот такие не берёт")
+        return False
+    S.execute("DELETE FROM pending WHERE notified_at < ?", (S.now() - max(max_h, 1) * 3600,))
     if S.get_setting("old_orders_enabled") != "1" or not chat_id:
         _report(platform, external_id, buyer, title, category,
                 "старые заказы выключены в настройках" if chat_id else "площадка не дала чат покупателя")

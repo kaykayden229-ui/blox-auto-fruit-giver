@@ -153,6 +153,8 @@ local CONFIG = {
         SeatsMaxGap = 16,
         -- Радиус поиска сидений вокруг запасной координаты
         FallbackSearchRadius = 25,
+        -- Если все столы заняты: ждать, пока какой-нибудь освободится (секунд), потом сдаться
+        WaitFreeTimeout = 900,
     },
     -- Запасные координаты столов (если авто-поиск ничего не нашёл). ЗАПОЛНИ под свой сервер/море.
     -- Чтобы узнать координату: встань у стола и выполни в консоли
@@ -836,10 +838,18 @@ end
 
 local function isTableFree(t)
     if t.fallback and #t.seats == 0 then return true end -- не знаем, проверим на месте
+    local free = 0
     for _, s in ipairs(t.seats) do
-        if s.Parent == nil or s.Occupant ~= nil then return false end
+        if s.Parent == nil then
+            free = free + 1 -- стол далеко и не прогружен: проверим на месте
+        elseif s.Occupant == nil then
+            free = free + 1
+        else
+            local p = Players:GetPlayerFromCharacter(s.Occupant.Parent)
+            if p ~= Runtime.buyer then return false end -- там сидит чужой
+        end
     end
-    return true
+    return free >= 1
 end
 
 -- Выбирает ближайший свободный стол, на котором ещё не были в этом круге
@@ -879,7 +889,15 @@ local function pickNextTable()
             cands = collect()
         end
     end
-    if #cands == 0 then return nil, "Нет свободных столов (все заняты)" end
+    if #cands == 0 then return nil, "Нет свободных столов (все заняты)", true end
+    -- Если покупатель уже сидит за каким-то столом, садимся к нему
+    for _, t in ipairs(cands) do
+        for _, s in ipairs(t.seats) do
+            if s.Parent and s.Occupant and Players:GetPlayerFromCharacter(s.Occupant.Parent) == Runtime.buyer then
+                return t
+            end
+        end
+    end
     return cands[1]
 end
 
@@ -1359,8 +1377,26 @@ Handlers[State.GOTO_TABLE] = function(myRunId)
     if not waitForCharacter(myRunId, 20) then error(RetryError("Персонаж не появился"), 0) end
 
     standUp()
-    local t, err = pickNextTable()
-    if not t then error(FatalError(err), 0) end
+    local t, err, allBusy = pickNextTable()
+    if not t and allBusy then
+        -- Все столы заняты: ждём, пока какой-нибудь освободится, и только потом садимся
+        log("Все столы заняты, жду, пока один освободится", CONFIG.Colors.Warn)
+        local t0 = os.clock()
+        while not t and os.clock() - t0 < CONFIG.Tables.WaitFreeTimeout do
+            checkStop(myRunId)
+            if not isBuyerOnServer() then error(FatalError("Покупатель вышел с сервера"), 0) end
+            setStatus(("Все столы заняты, жду свободный (%d c)"):format(math.ceil(CONFIG.Tables.WaitFreeTimeout - (os.clock() - t0))),
+                CONFIG.Colors.Warn)
+            sleep(2, myRunId)
+            Runtime.visited = {}
+            t, err, allBusy = pickNextTable()
+        end
+        if t then log("Освободился стол " .. t.id, CONFIG.Colors.Good) end
+    end
+    if not t then
+        if allBusy then err = "Все столы заняты дольше " .. math.floor(CONFIG.Tables.WaitFreeTimeout / 60) .. " мин" end
+        error(FatalError(err), 0)
+    end
 
     Runtime.currentTable = t
     Runtime.visited[t.id] = true
