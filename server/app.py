@@ -181,7 +181,7 @@ def state():
 class AccountsIn(BaseModel):
     text: str  # строки вида "Ник", "Ник: Dragon x2, Kitsune", "Ник:Пароль" или "Ник:Пароль:Газ"
     fruit: str = ""  # фрукт для строк, где фрукт не указан ("склад с 1 газом")
-    login: bool = True  # сразу войти в аккаунты с паролем через браузер
+    login: bool = False  # сразу войти в аккаунты с паролем через браузер
 
 
 @app.post("/api/accounts", dependencies=[Depends(panel_auth)])
@@ -198,6 +198,13 @@ def add_accounts(body: AccountsIn):
             continue
         cookie = launcher.extract_cookie(line)
         password = ""
+        if cookie:
+            before, after = line.split(cookie, 1)
+            if ":" in before or "\t" in before:
+                # "Ник:Пароль:Куки[:Фрукт]" — пароль отбрасываем, входим только по куки
+                sep = "\t" if "\t" in before else ":"
+                nick_part = before.split(sep, 1)[0].strip()
+                line = nick_part + " " + cookie + " " + after.strip(" :\t")
         lp = None if cookie else fruits.parse_login_line(line)
         if lp:  # "Ник:Пароль[:Фрукт]" — пароль только для входа, в базу не попадает
             nick, password, fr = lp
@@ -214,13 +221,28 @@ def add_accounts(body: AccountsIn):
         if not nick:
             skipped.append(f"«{line.strip()[:30]}»: не похоже на ник Roblox")
             continue
+        user_id = ""
+        if cookie:  # проверяем, что куки живые и от этого же аккаунта
+            try:
+                info = launcher.whoami(cookie)
+                if info.get("name") and info["name"].lower() != nick.lower():
+                    skipped.append(f"{nick}: куки от другого аккаунта ({info['name']})")
+                    continue
+                user_id = str(info.get("id") or "")
+            except RuntimeError as e:
+                skipped.append(f"{nick}: {e}")
+                continue
+            except Exception:  # noqa: BLE001  нет связи с Roblox — сохраним, проверим при запуске
+                pass
         ignored += len(unknown)  # непонятные куски не сохраняем и не показываем
         ex = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (nick,))
         if ex:
+            if not fr and default_fr and cookie:
+                fr = dict(default_fr)
             if fr:  # аккаунт уже есть: обновим, что на нём лежит
                 S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), ex["id"]))
             if cookie:
-                launcher.set_cookie(ex["id"], cookie)
+                launcher.set_cookie(ex["id"], cookie, user_id)
             if password and not ex.get("roblox_cookie"):
                 logins.append((ex["id"], ex["username"], password))
             if fr or cookie or password:
@@ -230,7 +252,7 @@ def add_accounts(body: AccountsIn):
             continue
         acc_id = S.add_account(nick, fr or dict(default_fr))
         if cookie:
-            launcher.set_cookie(acc_id, cookie)
+            launcher.set_cookie(acc_id, cookie, user_id)
         if password:
             logins.append((acc_id, nick, password))
         added.append(nick + (" + куки" if cookie else ""))

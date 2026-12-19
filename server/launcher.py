@@ -29,7 +29,9 @@ import vault
 log = logging.getLogger("autogive.launcher")
 IS_WIN = sys.platform == "win32"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
-COOKIE_RE = re.compile(r"(_\|WARNING:[^\s;]+)")
+# .ROBLOSECURITY: "_|WARNING:...|_" + токен (hex или base64). Двоеточие в токене не встречается,
+# поэтому строка "Ник:Пароль:Куки:Фрукт" разбирается правильно.
+COOKIE_RE = re.compile(r"(_\|WARNING:[^|\s]*\|_[A-Za-z0-9+/=_\-.]+)")
 
 # acc_id -> {"pid": int|None, "launched_at": float, "status": str, "error": str}
 procs: dict[int, dict] = {}
