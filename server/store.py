@@ -51,6 +51,7 @@ DEFAULT_SETTINGS = {
     "launch_gap": "10",
     "restart_after": "180",
     "launch_only_with_fruit": "1",
+    "table_positions": "{}",     # запомненные торговые столы: {"placeId": [[x, y, z], ...]}
     "auto_register": "1",        # аккаунт, запустивший скрипт с ключом фермы, сам появляется в панели
     "saiko_dir": "",             # папка Saiko: сервер сам кладёт скрипт в её autoexec
     "launch_mode": "on_demand",  # on_demand — запускать аккаунт, когда пришёл заказ на его фрукт; always — держать все в игре

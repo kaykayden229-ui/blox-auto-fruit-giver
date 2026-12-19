@@ -204,6 +204,42 @@ local UserInputService  = game:GetService("UserInputService")
 local CoreGui           = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
+local HttpServiceT = game:GetService("HttpService")
+
+-- Запомненные столы по местам (PlaceId): кнопка «Запомнить стол» + общий список с сервера.
+-- Нужны там, где авто-поиск столов не срабатывает (например, в 3-м море карта прогружается частями).
+local SavedTables = { file = "autofruit_tables.json", byPlace = {}, fromServer = {} }
+do
+    if type(readfile) == "function" and type(isfile) == "function" then
+        local ok, exists = pcall(isfile, SavedTables.file)
+        if ok and exists then
+            local okR, raw = pcall(readfile, SavedTables.file)
+            local okJ, data = pcall(function() return HttpServiceT:JSONDecode(raw) end)
+            if okR and okJ and type(data) == "table" then SavedTables.byPlace = data end
+        end
+    end
+end
+function SavedTables.list()
+    local out, seen = {}, {}
+    local function add(p)
+        if type(p) == "table" and tonumber(p[1]) and tonumber(p[2]) and tonumber(p[3]) then
+            local v = Vector3.new(tonumber(p[1]), tonumber(p[2]), tonumber(p[3]))
+            local key = ("%d:%d:%d"):format(v.X // 4, v.Y // 4, v.Z // 4)
+            if not seen[key] then seen[key] = true; table.insert(out, v) end
+        end
+    end
+    for _, p in ipairs(SavedTables.byPlace[tostring(game.PlaceId)] or {}) do add(p) end
+    for _, p in ipairs(SavedTables.fromServer) do add(p) end
+    return out
+end
+function SavedTables.remember(pos)
+    local k = tostring(game.PlaceId)
+    SavedTables.byPlace[k] = SavedTables.byPlace[k] or {}
+    table.insert(SavedTables.byPlace[k], { math.floor(pos.X * 10) / 10, math.floor(pos.Y * 10) / 10, math.floor(pos.Z * 10) / 10 })
+    if type(writefile) == "function" then
+        pcall(writefile, SavedTables.file, HttpServiceT:JSONEncode(SavedTables.byPlace))
+    end
+end
 
 ----------------------------------------------------------------
 -- 3. СОСТОЯНИЕ
@@ -651,16 +687,20 @@ end
 
 -- Есть ли рядом с сиденьем ProximityPrompt про трейд
 local function hasTradePrompt(seat)
-    local parent = seat.Parent
-    if not parent then return false end
-    for _, d in ipairs(parent:GetDescendants()) do
-        if d:IsA("ProximityPrompt") then
-            if lowerHasAny(d.ActionText, CONFIG.Tables.PromptKeywords)
-                or lowerHasAny(d.ObjectText, CONFIG.Tables.PromptKeywords)
-                or lowerHasAny(d.Name, CONFIG.Tables.PromptKeywords) then
-                return true
+    -- смотрим сам стол и пару уровней выше: в разных морях подсказка «Trade» лежит на разной глубине
+    local node = seat.Parent
+    for _ = 1, 3 do
+        if not node or node == workspace then return false end
+        for _, d in ipairs(node:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                if lowerHasAny(d.ActionText, CONFIG.Tables.PromptKeywords)
+                    or lowerHasAny(d.ObjectText, CONFIG.Tables.PromptKeywords)
+                    or lowerHasAny(d.Name, CONFIG.Tables.PromptKeywords) then
+                    return true
+                end
             end
         end
+        node = node.Parent
     end
     return false
 end
@@ -765,7 +805,10 @@ local function getTradeTables()
 
     -- 3) Запасные координаты (только если не нашли ничего)
     if #filtered == 0 then
-        for _, pos in ipairs(CONFIG.FallbackTablePositions) do
+        local positions = {}
+        for _, pos in ipairs(CONFIG.FallbackTablePositions) do table.insert(positions, pos) end
+        for _, pos in ipairs(SavedTables.list()) do table.insert(positions, pos) end
+        for _, pos in ipairs(positions) do
             local t = { seats = {}, position = pos, fallback = true }
             t.id = makeTableId(t)
             table.insert(filtered, t)
@@ -802,7 +845,9 @@ end
 -- Выбирает ближайший свободный стол, на котором ещё не были в этом круге
 local function pickNextTable()
     local tables = getTradeTables()
-    if #tables == 0 then return nil, "Торговые столы не найдены. Заполни CONFIG.Tables или FallbackTablePositions" end
+    if #tables == 0 then
+        return nil, "Торговые столы не найдены. Встань у торгового стола и нажми «Запомнить стол» в окне скрипта (один раз на каждое море)"
+    end
 
     local _, _, hrp = getCharacter()
     local myPos = hrp and hrp.Position or Vector3.zero
@@ -2060,6 +2105,7 @@ local function serverLoop(myLoop)
 
         local data, err = serverGet("/agent/poll", params)
         if not serverStillMine(myLoop) then break end
+        if data and type(data.tables) == "table" then SavedTables.fromServer = data.tables end
         if not data then
             if err ~= lastErr then logError("Сервер автовыдачи: " .. tostring(err)) end
             lastErr = err
@@ -2545,10 +2591,28 @@ local function buildGui()
     UI.SelectedLabel = makeBox("Фрукт: выбери в списке или впиши (напр. Tiger)", content, 3)
 
     local toolsRow = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 4 }, content)
-    local refreshBtn = makeButton("Обновить инвентарь", toolsRow, C.Panel, 0, UDim2.new(0.6, -3, 1, 0))
-    local diagBtn = makeButton("Диагностика", toolsRow, C.Panel, 0, UDim2.new(0.4, -3, 1, 0))
-    diagBtn.Position = UDim2.new(0.6, 3, 0, 0)
+    local refreshBtn = makeButton("Обновить инвентарь", toolsRow, C.Panel, 0, UDim2.new(0.4, -4, 1, 0))
+    refreshBtn.TextSize = 13
+    local diagBtn = makeButton("Диагностика", toolsRow, C.Panel, 0, UDim2.new(0.3, -4, 1, 0))
+    diagBtn.Position = UDim2.new(0.4, 2, 0, 0)
     diagBtn.TextSize = 13
+    local tableBtn = makeButton("Запомнить стол", toolsRow, C.Panel, 0, UDim2.new(0.3, -2, 1, 0))
+    tableBtn.Position = UDim2.new(0.7, 2, 0, 0)
+    tableBtn.TextSize = 13
+    tableBtn.MouseButton1Click:Connect(function()
+        local _, _, hrp = getCharacter()
+        if not hrp then return logError("Нет персонажа: встань у стола и нажми ещё раз") end
+        local pos = hrp.Position
+        SavedTables.remember(pos)
+        log(("Стол запомнен для этого моря: %.0f, %.0f, %.0f"):format(pos.X, pos.Y, pos.Z), CONFIG.Colors.Good)
+        if CONFIG.Server.Key ~= "" then
+            task.spawn(function()
+                local d = serverGet("/agent/save_table", { key = CONFIG.Server.Key, place = tostring(game.PlaceId),
+                    x = ("%.1f"):format(pos.X), y = ("%.1f"):format(pos.Y), z = ("%.1f"):format(pos.Z) })
+                if d and d.ok then log("Стол сохранён на сервере: его увидят все аккаунты", CONFIG.Colors.Good) end
+            end)
+        end
+    end)
     diagBtn.MouseButton1Click:Connect(function()
         task.spawn(function()
             local ok, e = pcall(runDiagnostics)

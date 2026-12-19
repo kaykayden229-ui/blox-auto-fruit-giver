@@ -4,6 +4,7 @@
 """
 import hashlib
 import json
+import re
 import logging
 import os
 import secrets
@@ -609,7 +610,33 @@ def agent_poll(key: str, want: int = 0, fruits_json: str = "", place: str = "", 
         "warn": warn,
         "order": {"id": job["id"], "fruit": job["fruit"], "nick": job["nick"], "status": job["status"],
                   "mode": job.get("join_mode") or S.TO_BOT} if job else None,
+        "tables": _tables().get(str(place), []) if place else [],
     })
+
+
+def _tables() -> dict:
+    try:
+        d = json.loads(S.get_setting("table_positions") or "{}")
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+@app.get("/agent/save_table")
+def agent_save_table(key: str, place: str, x: float, y: float, z: float):
+    """Кнопка «Запомнить стол» в игре: координаты стола для этого моря, общие для всех аккаунтов."""
+    agent(key)
+    place = re.sub(r"\D", "", place)[:20]
+    if not place:
+        raise HTTPException(400, "нет place")
+    d = _tables()
+    lst = d.setdefault(place, [])
+    p = [round(x, 1), round(y, 1), round(z, 1)]
+    if not any(abs(q[0] - p[0]) < 4 and abs(q[1] - p[1]) < 4 and abs(q[2] - p[2]) < 4 for q in lst):
+        lst.append(p)  # тот же стол второй раз не добавляем
+    d[place] = lst[-30:]
+    S.set_setting("table_positions", json.dumps(d))
+    return {"ok": True, "count": len(d[place])}
 
 
 @app.get("/agent/whoami")
