@@ -350,7 +350,13 @@ def _do_login(acc_id: int, username: str, password: str):
         while time.time() < deadline:
             c = drv.get_cookie(".ROBLOSECURITY")
             if c and c.get("value"):
-                info = whoami(c["value"])
+                try:
+                    info = whoami(c["value"])
+                except AccountModerated:
+                    set_cookie(acc_id, c["value"])
+                    S.execute("UPDATE accounts SET enabled=0 WHERE id=?", (acc_id,))
+                    _login_jobs[acc_id] = f"вошёл, но {MODERATED_MSG}: аккаунт выключен до снятия модерации"
+                    return
                 if info.get("name") and info["name"].lower() != username.lower():
                     _login_jobs[acc_id] = f"ошибка: вошли в другой аккаунт ({info['name']}), куки не сохранены"
                     return

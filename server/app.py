@@ -181,7 +181,7 @@ def state():
 class AccountsIn(BaseModel):
     text: str  # строки вида "Ник", "Ник: Dragon x2, Kitsune", "Ник:Пароль" или "Ник:Пароль:Газ"
     fruit: str = ""  # фрукт для строк, где фрукт не указан ("склад с 1 газом")
-    login: bool = False  # сразу войти в аккаунты с паролем через браузер
+    login: bool = True  # сразу войти в аккаунты с паролем через браузер
 
 
 @app.post("/api/accounts", dependencies=[Depends(panel_auth)])

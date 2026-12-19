@@ -168,11 +168,11 @@
       <div class="grid2e">
         <div class="card">
           <h2>Добавить аккаунты</h2>
-          <p class="muted" style="margin-top:-6px">Выбери фрукт, вставь аккаунты по одному в строке <code>Ник:Пароль:Куки</code> и нажми «Добавить». Бот входит по куки <code>.ROBLOSECURITY</code> без браузера и капчи, сам проверяет, что куки живые и от этого аккаунта. Пароль не сохраняется, куки хранятся зашифрованными.</p>
+          <p class="muted" style="margin-top:-6px">Выбери фрукт, вставь аккаунты по одному в строке <code>Ник:Пароль</code> и нажми «Добавить». Бот по очереди откроет браузер и войдёт в каждый аккаунт: ник и пароль впишет сам. Если появится капча или код, реши их в открывшемся окне, и бот перейдёт к следующему. Пароли не сохраняются.</p>
           <div class="row" style="margin-bottom:8px"><span class="muted">Фрукт на этих аккаунтах</span><input id="accFruit" placeholder="Газ, Тигр, Dragon…" list="fruitList" style="width:180px"></div>
-          <textarea id="accText" placeholder="Gas_Seller01:пароль1:_|WARNING:-DO-NOT-SHARE-THIS...|_ABC123...&#10;Gas_Seller02:пароль2:_|WARNING:...|_DEF456...&#10;Seller_03:пароль3:_|WARNING:...|_789...:Тигр"></textarea>
-          <label class="check"><input type="checkbox" id="accLogin"> Строки без куки (<code>Ник:Пароль</code>) открыть в браузере для входа (там может быть капча)</label>
-          <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Фрукт в конце строки (<code>…:Куки:Тигр</code>) важнее выбранного. Пароль можно не писать: <code>Ник:Куки</code> или одни куки. Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
+          <textarea id="accText" placeholder="Gas_Seller01:пароль1&#10;Gas_Seller02:пароль2&#10;Seller_03:пароль3:Тигр"></textarea>
+          <label class="check"><input type="checkbox" id="accLogin" checked> Сразу войти в аккаунты через браузер</label>
+          <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Фрукт в конце строки важнее выбранного. На крайний случай можно войти по куки: <code>Ник:Пароль:Куки</code> (браузер тогда не нужен). Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
         </div>
         <div class="card">
           <h2>Как подключить аккаунт к игре</h2>
