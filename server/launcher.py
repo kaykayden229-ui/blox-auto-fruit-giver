@@ -224,6 +224,8 @@ def launch(acc_id: int) -> str:
     cookie = get_cookie(acc)
     if not cookie:
         raise RuntimeError("нет куки: вставь куки или войди через браузер")
+    ensure_autoexec()  # Saiko должен сам запустить скрипт в новом окне Roblox
+    ensure_saiko_running()
     with _lock:
         now = time.time()
         if now < _backoff_until:
@@ -377,6 +379,7 @@ def _do_login(acc_id: int, username: str, password: str):
 
 # ---------------- автозапуск Saiko ----------------
 AUTOEXEC_NAMES = ("autoexec", "AutoExec", "autoexecute", "auto-exec")
+AUTOEXEC_NAMES_L = {n.lower() for n in AUTOEXEC_NAMES}
 _saiko_cache: tuple[float, list[str]] = (0.0, [])
 
 
@@ -388,30 +391,98 @@ def _autoexec_dir(base: str) -> str | None:
     return None
 
 
-def find_saiko_dirs() -> list[str]:
-    """Ищет папку Saiko в обычных местах (Рабочий стол, Загрузки, Документы, AppData). Не глубже 3 уровней."""
+def _has_saiko_exe(d: str) -> bool:
+    try:
+        return any(n.lower().startswith("saiko") and n.lower().endswith(".exe") for n in os.listdir(d))
+    except OSError:
+        return False
+
+
+def _running_saiko_dirs() -> list[str]:
+    """Папки, откуда сейчас запущен Saiko (самый надёжный способ найти «рядом с saiko.exe»)."""
+    if not IS_WIN:
+        return []
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-Process | Where-Object { $_.ProcessName -like 'saiko*' } | ForEach-Object { $_.Path }"],
+            capture_output=True, text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:  # noqa: BLE001
+        return []
+    dirs = []
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.lower().endswith(".exe") and os.path.isfile(line):
+            d = os.path.dirname(line)
+            if d not in dirs:
+                dirs.append(d)
+    return dirs
+
+
+def _saiko_score(d: str) -> int:
+    """0 лучше: есть и saiko.exe и autoexec; 1 только saiko.exe; 2 только autoexec; 3 просто папка с именем Saiko."""
+    exe, ae = _has_saiko_exe(d), _autoexec_dir(d) is not None
+    return 0 if exe and ae else 1 if exe else 2 if ae else 3
+
+
+def find_saiko_dirs(fresh: bool = False) -> list[str]:
+    """Ищет папку Saiko: сначала запущенный saiko.exe, потом %LOCALAPPDATA%\\Saiko,
+    Рабочий стол, Загрузки, Документы, Program Files. Не глубже 3 уровней."""
     global _saiko_cache
-    if time.time() - _saiko_cache[0] < 60:
+    if not fresh and time.time() - _saiko_cache[0] < 60:
         return _saiko_cache[1]
     home = os.path.expanduser("~")
+    found: list[str] = []
+
+    def add(d: str):
+        if d and os.path.isdir(d) and d not in found:
+            found.append(d)
+            # внутри папки Saiko exe может лежать во вложенной папке: смотрим на 2 уровня вниз
+            base_depth = d.rstrip("\\/").count(os.sep)
+            for dirpath, dirnames, _ in os.walk(d):
+                if dirpath.count(os.sep) - base_depth >= 2:
+                    dirnames[:] = []
+                if dirpath != d and (_has_saiko_exe(dirpath) or _autoexec_dir(dirpath)) and dirpath not in found:
+                    found.append(dirpath)
+                dirnames[:] = [x for x in dirnames if x.lower() not in ("roblox", "versions", "logs", "cache")
+                               and x.lower() not in AUTOEXEC_NAMES_L]
+
+    for d in _running_saiko_dirs():
+        add(d)
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        add(os.path.join(local, "Saiko"))
     roots = [os.path.join(home, x) for x in ("Desktop", "Downloads", "Documents", "OneDrive\\Desktop",
                                                "OneDrive\\Рабочий стол", "Рабочий стол")]
     roots += [os.environ.get(x, "") for x in ("LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)")]
-    found: list[str] = []
     for root in [r for r in roots if r and os.path.isdir(r)]:
         base_depth = root.rstrip("\\/").count(os.sep)
         for dirpath, dirnames, _ in os.walk(root):
             if dirpath.count(os.sep) - base_depth >= 3:
                 dirnames[:] = []
-            if "saiko" in os.path.basename(dirpath).lower() and dirpath not in found:
-                found.append(dirpath)
-                dirnames[:] = []
-            elif len(found) >= 10:
+            if len(found) >= 12:
                 break
+            if "saiko" in os.path.basename(dirpath).lower():
+                add(dirpath)
+                dirnames[:] = []
+                continue
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("node_modules", "windows", "$recycle.bin")]
-    found.sort(key=lambda d: (_autoexec_dir(d) is None, len(d)))
+    found.sort(key=lambda d: (_saiko_score(d), len(d)))
     _saiko_cache = (time.time(), found)
     return found
+
+
+def saiko_targets(chosen: str = "") -> list[str]:
+    """Куда класть скрипт: выбранная папка плюс все найденные папки с saiko.exe или autoexec."""
+    out = [chosen] if chosen and os.path.isdir(chosen) else []
+    for d in find_saiko_dirs():
+        if _saiko_score(d) <= 2 and d not in out:
+            out.append(d)
+    if not out:
+        dirs = find_saiko_dirs()
+        if dirs:
+            out.append(dirs[0])
+    return out
 
 
 def install_autoexec(base: str, snippet: str) -> str:
@@ -426,14 +497,79 @@ def install_autoexec(base: str, snippet: str) -> str:
     return file
 
 
+def install_everywhere(snippet: str, chosen: str = "") -> list[str]:
+    """Ставит скрипт во все подходящие папки Saiko. Возвращает список записанных файлов."""
+    files = []
+    for d in saiko_targets(chosen):
+        try:
+            files.append(install_autoexec(d, snippet))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Не записал автозапуск в %s: %s", d, e)
+    return files
+
+
+# app.py подставляет сюда функцию, которая отдаёт строки автозапуска (адрес сервера и ключ фермы)
+snippet_fn = None
+_auto_checked = 0.0
+
+
+def ensure_autoexec(force: bool = False) -> list[str]:
+    """Сам подключает Saiko: перед запуском аккаунта проверяет, что скрипт лежит в autoexec, и кладёт его, если нет."""
+    global _auto_checked
+    if not IS_WIN or snippet_fn is None:
+        return []
+    if not force and time.time() - _auto_checked < 120:
+        return []
+    _auto_checked = time.time()
+    try:
+        files = install_everywhere(snippet_fn(), S.get_setting("saiko_dir") or "")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Автоподключение Saiko не вышло: %s", e)
+        return []
+    if files:
+        if not S.get_setting("saiko_dir"):
+            S.set_setting("saiko_dir", os.path.dirname(os.path.dirname(files[0])))
+            S.event("saiko", "Saiko подключён сам: " + ", ".join(files))
+        log.info("Скрипт автовыдачи лежит в автозапуске Saiko: %s", "; ".join(files))
+    else:
+        log.warning("Не нашёл Saiko. Открой Saiko или укажи папку в панели")
+    return files
+
+
+def _saiko_exe_path() -> str:
+    for d in [S.get_setting("saiko_dir") or ""] + find_saiko_dirs():
+        try:
+            for n in os.listdir(d):
+                if n.lower().startswith("saiko") and n.lower().endswith(".exe"):
+                    return os.path.join(d, n)
+        except OSError:
+            continue
+    return ""
+
+
+def ensure_saiko_running() -> bool:
+    """Если Saiko закрыт, открываем его: без него скрипт в Roblox не внедрится."""
+    if not IS_WIN:
+        return False
+    if _running_saiko_dirs():
+        return True
+    exe = _saiko_exe_path()
+    if not exe:
+        log.warning("Saiko не запущен и saiko.exe не найден. Открой Saiko вручную")
+        return False
+    log.info("Saiko был закрыт, открываю %s", exe)
+    try:
+        os.startfile(exe)  # type: ignore[attr-defined]
+    except OSError as e:
+        log.warning("Не смог открыть Saiko: %s", e)
+        return False
+    time.sleep(8)
+    return True
+
+
 def refresh_autoexec(snippet: str):
     """При запуске сервера обновляем файл в autoexec (вдруг поменялся адрес или ключ фермы)."""
-    base = S.get_setting("saiko_dir")
-    if base and os.path.isdir(base):
-        try:
-            install_autoexec(base, snippet)
-        except Exception as e:  # noqa: BLE001
-            log.warning("Не обновил автозапуск Saiko: %s", e)
+    ensure_autoexec(force=True)
 
 
 # ---------------- сторож ----------------
@@ -559,7 +695,8 @@ def launch_hint(acc: dict) -> str:
         return ""
     if pid_alive(info.get("pid")):
         return ("Roblox открыт, но скрипт не подключился: Saiko не внедрился в игру или нет автозапуска. "
-                "Включи в Saiko auto attach и нажми «Подключить Saiko»")
+                "Проверь, что Saiko открыт и в нём включено «Внедряться автоматически», "
+                "и что в папке autoexec рядом с saiko.exe есть autogive.lua (кнопка «Подключить Saiko» кладёт его)")
     return ("Roblox закрылся после запуска: аккаунт мог не пустить в игру (модерация/бан, ошибка Roblox). "
             "Нажми «Запустить» и посмотри, что пишет Roblox")
 

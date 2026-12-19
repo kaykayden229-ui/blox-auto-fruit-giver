@@ -194,18 +194,15 @@ def saiko_find():
 @app.post("/api/saiko/install", dependencies=[Depends(panel_auth)])
 def saiko_install(body: SaikoIn):
     """Кладёт скрипт автовыдачи в автозапуск Saiko: аккаунты подключаются сами, без ключей и вставки скрипта."""
-    path = body.path.strip().strip('"') or S.get_setting("saiko_dir")
-    if not path:
-        found = launcher.find_saiko_dirs()
-        if not found:
-            raise HTTPException(400, "Не нашёл папку Saiko. Укажи её вручную (папка, где лежит Saiko.exe)")
-        path = found[0]
-    try:
-        file = launcher.install_autoexec(path, autoexec_snippet())
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(400, f"Не получилось записать в автозапуск: {e}")
-    S.set_setting("saiko_dir", path)
-    return {"ok": True, "file": file}
+    path = body.path.strip().strip('"')
+    if path and not os.path.isdir(path):
+        raise HTTPException(400, f"Папки «{path}» нет")
+    launcher.find_saiko_dirs(fresh=True)
+    files = launcher.install_everywhere(autoexec_snippet(), path or S.get_setting("saiko_dir") or "")
+    if not files:
+        raise HTTPException(400, "Не нашёл Saiko. Открой Saiko и нажми ещё раз, или укажи папку, где лежит saiko.exe")
+    S.set_setting("saiko_dir", path or os.path.dirname(os.path.dirname(files[0])))
+    return {"ok": True, "file": "; ".join(files), "files": files}
 
 
 @app.get("/api/state", dependencies=[Depends(panel_auth)])
@@ -713,7 +710,8 @@ def main():
     S.seed_defaults()
     tg.start()
     launcher.start()
-    launcher.refresh_autoexec(autoexec_snippet())
+    launcher.snippet_fn = autoexec_snippet
+    threading.Thread(target=launcher.refresh_autoexec, args=("",), daemon=True).start()
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     playerok_bot.start()
     funpay_bot.start()
