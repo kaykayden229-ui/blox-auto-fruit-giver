@@ -682,7 +682,7 @@ document.addEventListener("click", async (e) => {
     const a = S.accounts.find((x) => x.id == d.id);
     if (d.rbx === "cookie") {
       const c = prompt(`Вставь куки .ROBLOSECURITY аккаунта ${a.username} (начинается с _|WARNING)`); if (!c) return;
-      const r = await api("POST", `/api/accounts/${a.id}/cookie`, { cookie: c }); toast("Куки сохранены: " + r.name); return load();
+      const r = await api("POST", `/api/accounts/${a.id}/cookie`, { cookie: c }); toast(r.warning ? "Куки сохранены, но " + r.warning : "Куки сохранены: " + r.name); return load();
     }
     if (d.rbx === "login") {
       const pw = prompt(`Пароль от ${a.username} (необязательно). Откроется окно браузера: капчу и код подтверждения введи там сам. Пароль не сохраняется.`);
@@ -716,6 +716,7 @@ $("#accAdd").onclick = async () => {
   if (r.added.length) parts.push("Добавлено: " + r.added.join(", "));
   if (r.skipped.length) parts.push("Пропущено: " + r.skipped.join("; "));
   if (r.ignored) parts.push(`Непонятное в строках не сохранено: ${r.ignored}`);
+  if (r.moderated && r.moderated.length) parts.push(`Аккаунт под модерацией Roblox (бан или предупреждение): ${r.moderated.join(", ")}. Добавлен выключенным: зайди в него на roblox.com, посмотри, что за модерация, и включи аккаунт в панели, когда её снимут`);
   if (r.unchecked_count) parts.push(`Сохранены, но куки не проверены (${r.unchecked_count}): ${r.unchecked[0]}`);
   if (r.logins_queued) parts.push(`Вход по очереди: ${r.logins_queued} акк. Следи за окнами браузера`);
   toast(parts.join(". ") || "Ничего не добавлено");

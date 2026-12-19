@@ -194,6 +194,7 @@ def add_accounts(body: AccountsIn):
         default_fr = {fruits.canonical(body.fruit): 1}
     logins: list[tuple[int, str, str]] = []
     unchecked: list[str] = []
+    moderated: list[str] = []
     for line in body.text.splitlines():
         if not line.strip():
             continue
@@ -215,6 +216,9 @@ def add_accounts(body: AccountsIn):
             if not fruits.parse_account_line(line)[0]:  # только куки без ника: узнаем ник у Roblox
                 try:
                     line = launcher.whoami(cookie)["name"] + " " + line
+                except launcher.AccountModerated as e:
+                    skipped.append(f"{e}, ник по куки не узнать. Напиши строку как Ник:Пароль:Куки")
+                    continue
                 except Exception as e:  # noqa: BLE001
                     skipped.append(f"не узнал ник по куки: {e}. Напиши строку как Ник:Пароль:Куки")
                     continue
@@ -230,6 +234,8 @@ def add_accounts(body: AccountsIn):
                     skipped.append(f"{nick}: куки от другого аккаунта ({info['name']})")
                     continue
                 user_id = str(info.get("id") or "")
+            except launcher.AccountModerated:
+                moderated.append(nick)
             except RuntimeError as e:
                 skipped.append(f"{nick}: {e}")
                 continue
@@ -257,13 +263,15 @@ def add_accounts(body: AccountsIn):
         if password:
             logins.append((acc_id, nick, password))
         added.append(nick + (" + куки" if cookie else ""))
+    for nick in moderated:  # такие аккаунты не берут заказы, пока модерацию не снимут
+        S.execute("UPDATE accounts SET enabled=0 WHERE lower(username)=lower(?)", (nick,))
     queued = 0
     if body.login:
         for acc_id, nick, pw in logins:
             queued += 1 if launcher.browser_login(acc_id, nick, pw) else 0
     logins.clear()
     return {"added": added, "skipped": skipped, "ignored": ignored, "logins_queued": queued,
-            "unchecked": unchecked[:3], "unchecked_count": len(unchecked)}
+            "unchecked": unchecked[:3], "unchecked_count": len(unchecked), "moderated": moderated}
 
 
 class AccountPatch(BaseModel):
@@ -304,6 +312,10 @@ def account_cookie(acc_id: int, body: CookieIn):
     cookie = launcher.extract_cookie(body.cookie) or body.cookie.strip()
     try:
         info = launcher.whoami(cookie)
+    except launcher.AccountModerated:  # куки рабочие, просто аккаунт под модерацией
+        launcher.set_cookie(acc_id, cookie, acc.get("roblox_user_id") or "")
+        S.execute("UPDATE accounts SET enabled=0 WHERE id=?", (acc_id,))
+        return {"ok": True, "name": acc["username"], "warning": launcher.MODERATED_MSG + ". Аккаунт выключен до снятия модерации"}
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Куки не подошли: {e}")
     if str(info.get("name", "")).lower() != acc["username"].lower():

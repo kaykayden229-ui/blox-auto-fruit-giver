@@ -82,6 +82,20 @@ def opener():
     return urllib.request.build_opener()
 
 
+MODERATED_MSG = "аккаунт под модерацией Roblox (бан или предупреждение)"
+
+
+class AccountModerated(Exception):
+    """Roblox ответил «User is moderated»: куки рабочие, но на аккаунте модерация."""
+
+
+def _http_body(e) -> str:
+    try:
+        return e.read(300).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class RobloxUnreachable(Exception):
     """Roblox не ответил по-нормальному (блокировка, VPN, Cloudflare). Куки при этом могут быть рабочими."""
 
@@ -94,10 +108,9 @@ def whoami(cookie: str) -> dict:
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise RuntimeError("куки недействительны или устарели") from e
-        try:
-            body = e.read(300).decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001
-            body = ""
+        body = _http_body(e)
+        if "moderated" in body.lower():
+            raise AccountModerated(MODERATED_MSG) from e
         hint = " (похоже, Roblox заблокирован в этой сети: включи VPN или укажи прокси в настройках)" if e.code in (403, 451) else ""
         raise RobloxUnreachable(f"Roblox ответил {e.code}{hint}{': ' + body[:120] if body else ''}") from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -140,7 +153,10 @@ def auth_ticket(cookie: str) -> str:
                 raise RuntimeError("куки устарели: войди в аккаунт заново") from e
             if e.code == 429:
                 raise RateLimited() from e
-            raise RuntimeError(f"Roblox ответил {e.code}") from e
+            body = _http_body(e)
+            if "moderated" in body.lower():
+                raise RuntimeError(MODERATED_MSG) from e
+            raise RuntimeError(f"Roblox ответил {e.code}{': ' + body[:120] if body else ''}") from e
     raise RuntimeError("не удалось получить билет входа")
 
 
