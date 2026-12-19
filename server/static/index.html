@@ -266,14 +266,19 @@
         <div class="card">
           <h2><span class="plat playerok">Playerok</span> <span class="pill muted" id="pokState"></span></h2>
           <label class="check"><input type="checkbox" id="s_playerok_enabled"> Включить бота Playerok</label>
+          <label class="f">Вход по почте</label>
+          <div class="row"><input id="pokEmail" placeholder="почта аккаунта Playerok" style="flex:1;min-width:180px"><button class="btn" id="pokSend">Получить код</button></div>
+          <div class="row" id="pokCodeRow" style="display:none;margin-top:6px"><input id="pokCode" placeholder="код из письма" style="width:140px" inputmode="numeric"><button class="btn primary" id="pokVerify">Войти</button></div>
+          <p class="faint" id="pokAuthNote">Playerok пришлёт код на почту. Почта и код не сохраняются, сохраняется только вход.</p>
+          <details class="log"><summary>Или вставить cookies вручную ▸</summary>
           <label class="f">Cookies аккаунта (минимум <code>token=…</code>)</label>
-          <textarea id="s_playerok_cookies" style="min-height:70px"></textarea>
+          <textarea id="s_playerok_cookies" style="min-height:70px"></textarea></details>
           <label class="f">User-Agent браузера (необязательно)</label>
           <input id="s_playerok_user_agent" class="wide" placeholder="Mozilla/5.0 ...">
           <label class="f">Прокси (необязательно): user:pass@ip:port</label>
           <input id="s_playerok_proxy" class="wide">
           <label class="check"><input type="checkbox" id="s_playerok_mark_sent"> После выдачи отмечать заказ выполненным</label>
-          <details class="log"><summary>Где взять cookies ▸</summary><ol class="steps" style="margin-top:8px">
+          <details class="log"><summary>Где взять cookies (если вставляешь вручную) ▸</summary><ol class="steps" style="margin-top:8px">
             <li>Открой playerok.com в браузере, где ты вошёл.</li><li>F12 → Application → Cookies → https://playerok.com.</li>
             <li>Скопируй значение <code>token</code> и вставь как <code>token=значение</code>. Если есть <code>__ddg5_</code>, добавь через <code>; </code>.</li></ol></details>
         </div>
@@ -749,6 +754,26 @@ $("#orderSearch").addEventListener("input", renderOrders);
 $("#platFilter").addEventListener("change", renderOrders);
 $("#toggleManual").onclick = () => { const c = $("#manualCard"); c.style.display = c.style.display === "none" ? "" : "none"; };
 $("#copyAutoexec").onclick = async () => { try { await navigator.clipboard.writeText(S.autoexec); toast("Скопировано. Вставь в автозапуск Saiko."); } catch { prompt("Автозапуск Saiko", S.autoexec); } };
+$("#pokSend").onclick = async () => {
+  const email = $("#pokEmail").value.trim(); if (!email) return toast("Впиши почту");
+  $("#pokSend").disabled = true;
+  try {
+    await api("POST", "/api/playerok/send_code", { email });
+    $("#pokCodeRow").style.display = ""; $("#pokCode").focus();
+    $("#pokAuthNote").textContent = "Код отправлен на " + email + ". Впиши его и нажми «Войти».";
+  } finally { $("#pokSend").disabled = false; }
+};
+$("#pokVerify").onclick = async () => {
+  $("#pokVerify").disabled = true;
+  try {
+    const r = await api("POST", "/api/playerok/verify", { email: $("#pokEmail").value.trim(), code: $("#pokCode").value });
+    toast("Вошёл в Playerok как " + (r.username || "?") + ". Бот подключается…");
+    $("#pokCodeRow").style.display = "none"; $("#pokCode").value = "";
+    $("#pokAuthNote").textContent = "Вход сохранён: " + (r.username || "");
+    S = await api("GET", "/api/state"); fillSettings(); render();
+  } finally { $("#pokVerify").disabled = false; }
+};
+$("#pokCode").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pokVerify").click(); });
 $("#saikoInstall").onclick = async () => {
   $("#saikoInstall").disabled = true;
   try {

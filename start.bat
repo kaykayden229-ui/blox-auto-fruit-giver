@@ -23,6 +23,13 @@ if not exist ".venv\Scripts\python.exe" (
 echo Проверяю зависимости...
 ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt || (echo Не удалось установить зависимости. & pause & exit /b 1)
 
+rem Проверяем, что библиотека Playerok действительно загружается; если нет, ставим её заново и показываем ошибку
+".venv\Scripts\python.exe" -c "import playerokapi.account" 2>nul || (
+  echo Библиотека PlayerokAPI не загрузилась, переустанавливаю...
+  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --force-reinstall --no-cache-dir -r requirements.txt
+  ".venv\Scripts\python.exe" -c "import playerokapi.account" || echo Playerok не заработает: пришли текст ошибки выше. FunPay и панель работают.
+)
+
 start "" http://127.0.0.1:8000
 echo Сервер автовыдачи запущен. Панель: http://127.0.0.1:8000
 echo Не закрывай это окно, пока нужна автовыдача.

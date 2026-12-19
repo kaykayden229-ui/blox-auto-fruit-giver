@@ -19,6 +19,7 @@ import fruits
 import funpay_bot
 import launcher
 import logic
+import playerok_auth
 import playerok_bot
 import store as S
 import tg
@@ -147,6 +148,35 @@ def _server_url() -> str:
 def autoexec_snippet() -> str:
     return ("getgenv().AUTOGIVE = { url = \"%s\", farm = \"%s\" }\n"
             "loadstring(game:HttpGet(\"%s/script.lua\"))()") % (_server_url(), S.get_setting("farm_key"), _server_url())
+
+
+class PokEmailIn(BaseModel):
+    email: str
+    code: str = ""
+
+
+@app.post("/api/playerok/send_code", dependencies=[Depends(panel_auth)])
+def playerok_send_code(body: PokEmailIn):
+    try:
+        playerok_auth.send_code(body.email)
+    except playerok_auth.AuthError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не удалось связаться с Playerok: {e}")
+    return {"ok": True}
+
+
+@app.post("/api/playerok/verify", dependencies=[Depends(panel_auth)])
+def playerok_verify(body: PokEmailIn):
+    try:
+        r = playerok_auth.verify(body.email, body.code)
+    except playerok_auth.AuthError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не удалось связаться с Playerok: {e}")
+    S.set_setting("playerok_enabled", "1")
+    playerok_bot.reconnect()
+    return {"ok": True, **r}
 
 
 class SaikoIn(BaseModel):

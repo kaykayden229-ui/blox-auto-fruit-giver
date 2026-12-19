@@ -16,6 +16,7 @@ import tg
 log = logging.getLogger("autogive.playerok")
 PLATFORM = "playerok"
 
+_wake = threading.Event()  # разбудить и переподключиться сразу (например, после входа по почте)
 state = {"running": False, "username": "", "error": "", "started_at": 0.0}
 
 
@@ -115,8 +116,10 @@ def _run():
                     log.error("Ошибка обработки события: %s", traceback.format_exc())
                 if S.get_setting("playerok_enabled") != "1":
                     break
-        except ImportError:
-            state.update(running=False, error="Не установлена библиотека PlayerokAPI (запусти start.bat заново)")
+        except ImportError as e:
+            msg = f"Библиотека PlayerokAPI не загрузилась: {e}. Закрой окно и запусти start.bat заново, он переустановит её"
+            state.update(running=False, error=msg)
+            log.error("%s\n%s", msg, traceback.format_exc())
         except Exception as e:  # noqa: BLE001
             state.update(running=False, error=f"{type(e).__name__}: {e}")
             log.error("Playerok упал: %s", traceback.format_exc())
@@ -124,7 +127,12 @@ def _run():
         finally:
             stop.set()
         state["running"] = False
-        time.sleep(30)
+        _wake.wait(30)
+        _wake.clear()
+
+
+def reconnect():
+    _wake.set()
 
 
 def start():
