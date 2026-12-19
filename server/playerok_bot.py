@@ -139,7 +139,11 @@ def _run():
             continue
         stop = threading.Event()
         try:
-            from playerokapi.listener.listener import EventListener
+            try:
+                from playerokapi.listener.listener import EventListener
+            except ImportError:
+                # pip не ставит папку listener (в ней нет __init__.py), берём свою копию
+                from pok_listener import EventListener
 
             acc = _connect()
             state.update(running=True, username=acc.username or "", error="", started_at=time.time())
