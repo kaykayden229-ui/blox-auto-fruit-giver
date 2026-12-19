@@ -75,7 +75,8 @@ def _scan_once(acc):
         chat = getattr(deal, "chat", None)
         buyer = getattr(deal, "user", None)
         found += 1 if logic.on_old_deal(PLATFORM, str(deal.id), getattr(chat, "id", None), getattr(buyer, "username", "") or "",
-                                        getattr(item, "name", "") or "", getattr(item, "id", None), category) else 0
+                                        getattr(item, "name", "") or "", getattr(item, "id", None), category,
+                                        nick=_deal_nick(deal)) else 0
     return len(deals), found
 
 
@@ -89,6 +90,13 @@ def _scan_old_deals(acc, stop):
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые сделки: %s", traceback.format_exc(limit=2))
         stop.wait(120)
+
+
+def _deal_nick(deal) -> str:
+    fields = [(getattr(f, "label", "") or "", getattr(f, "value", "") or "") for f in (getattr(deal, "obtaining_fields", None) or [])]
+    fields += [(getattr(f, "name", "") or getattr(f, "code", "") or "", getattr(f, "value", "") or "")
+               for f in (getattr(deal, "automation_obtaining_fields", None) or [])]
+    return logic.nick_from_order(fields, getattr(deal, "comment_from_buyer", "") or "")
 
 
 def _handle_event(acc, event):
@@ -108,8 +116,14 @@ def _handle_event(acc, event):
         cat = getattr(item, "category", None)
         category = " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
                                              getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
+        nick = _deal_nick(deal)
+        if not nick and not getattr(deal, "obtaining_fields", None):
+            try:  # в событии сделка бывает неполной: поля покупателя берём из полной сделки
+                nick = _deal_nick(acc.get_deal(deal.id))
+            except Exception as e:  # noqa: BLE001
+                log.warning("Не получил поля сделки %s: %s", deal.id, e)
         logic.on_new_order(PLATFORM, deal.id, chat_id, getattr(buyer, "username", "") or "", title,
-                           lot_id=getattr(item, "id", None), category=category)
+                           lot_id=getattr(item, "id", None), category=category, nick=nick)
     elif t is EventTypes.NEW_MESSAGE:
         msg = event.message
         if not msg or not msg.text or not msg.user or msg.user.id == acc.id:

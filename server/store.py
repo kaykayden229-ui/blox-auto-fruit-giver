@@ -108,6 +108,10 @@ DEFAULT_SETTINGS = {
         "Привет! Спасибо за покупку: {fruit} 🍏\n"
         "Выдача автоматическая. Напиши одним сообщением свой ник в Roblox (Username, не отображаемое имя)."
     ),
+    "msg_greeting_nick": (
+        "Привет! Спасибо за покупку: {fruit} 🍏\n"
+        "Выдача автоматическая. Ник из заказа: {nick}. Если он неверный, сразу напиши правильный ник сюда."
+    ),
     "msg_bad_nick": "Не похоже на ник Roblox 🤔 Напиши только ник (Username), например: Player_123",
     "msg_nick_not_found": "Ник {nick} в Roblox не найден. Проверь написание и пришли ещё раз.",
     "msg_queued": "Принято! Ник: {nick}. Ты в очереди на выдачу (перед тобой: {position}). Я напишу, когда бот будет готов.",
@@ -154,6 +158,9 @@ def _migrate(c: sqlite3.Connection):
                       ("autolaunch", "INTEGER DEFAULT 1")]:
         if name not in acols:
             c.execute(f"ALTER TABLE accounts ADD COLUMN {name} {ddl}")
+    pcols = {r[1] for r in c.execute("PRAGMA table_info(pending)").fetchall()}
+    if pcols and "nick" not in pcols:
+        c.execute("ALTER TABLE pending ADD COLUMN nick TEXT DEFAULT ''")
 
 
 def _init(c: sqlite3.Connection):
@@ -210,6 +217,7 @@ def _init(c: sqlite3.Connection):
             category TEXT,
             amount INTEGER DEFAULT 1,
             notified_at REAL,
+            nick TEXT DEFAULT '',
             PRIMARY KEY (platform, external_id)
         );
         CREATE TABLE IF NOT EXISTS outbox (

@@ -49,8 +49,26 @@ def section_ok(category: str | None, item_title: str = "") -> bool:
     return bool(ok)
 
 
+NICK_LABEL = re.compile(r"ник|nick|username|юзернейм|логин|roblox|роблокс|аккаунт", re.I)
+
+
+def nick_from_order(fields, comment: str | None = "") -> str:
+    """Ник Roblox, который покупатель указал при оплате (поле «Никнейм игрока» или комментарий)."""
+    for label, value in fields or []:
+        if value and NICK_LABEL.search(label or ""):
+            n = fruits.parse_nick(str(value))
+            if n and n.lower() not in STOP_WORDS:
+                return n
+    c = (comment or "").strip()
+    if c and len(c.split()) == 1:
+        n = fruits.parse_nick(c)
+        if n and n.lower() not in STOP_WORDS:
+            return n
+    return ""
+
+
 def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item_title: str, amount: int = 1,
-                 lot_id: str | None = None, category: str | None = None) -> int | None:
+                 lot_id: str | None = None, category: str | None = None, nick: str = "") -> int | None:
     wanted = S.get_setting("category_filter")
     ok = section_ok(category, item_title)
     if not ok:
@@ -71,8 +89,13 @@ def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item
     if not fruit:
         S.add_history(oid, "Фрукт не распознан по названию товара: укажи его в панели или добавь правило")
     o = S.order(oid)
-    S.send_to_buyer(o, S.template("msg_greeting", fruit=fruit or item_title))
-    log.info("Новый заказ #%s %s: %s -> %s", oid, platform, item_title, fruit)
+    log.info("Новый заказ #%s %s: %s -> %s (ник из заказа: %s)", oid, platform, item_title, fruit, nick or "нет")
+    if nick:
+        S.send_to_buyer(o, S.template("msg_greeting_nick", fruit=fruit or item_title, nick=nick))
+        S.add_history(oid, f"Ник взят из заказа: {nick}")
+        accept_nick(o, nick)
+    else:
+        S.send_to_buyer(o, S.template("msg_greeting", fruit=fruit or item_title))
     return oid
 
 
@@ -273,7 +296,7 @@ def revive_order(o: dict, why: str) -> None:
 
 
 def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title: str,
-                lot_id: str | None = None, category: str | None = None, amount: int = 1) -> bool:
+                lot_id: str | None = None, category: str | None = None, amount: int = 1, nick: str = "") -> bool:
     """Заказ оплачен, пока бота не было (или бот его пропустил). Не начинаем сами, а просим покупателя
     написать команду. True — написали покупателю."""
     ex = S.row("SELECT * FROM orders WHERE platform=? AND external_id=?", (platform, str(external_id)))
@@ -304,9 +327,9 @@ def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title
             _skipped_seen.add(key)
             S.event(platform, f"Оплаченный заказ {external_id} бот не трогает ({why}): {title[:80]} [{(category or '')[:40]}]")
         return False
-    S.execute("INSERT INTO pending(platform,external_id,chat_id,buyer,title,lot_id,category,amount,notified_at) "
-              "VALUES(?,?,?,?,?,?,?,?,?)",
-              (platform, str(external_id), str(chat_id), buyer, title, lot_id, category, amount, S.now()))
+    S.execute("INSERT INTO pending(platform,external_id,chat_id,buyer,title,lot_id,category,amount,notified_at,nick) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?)",
+              (platform, str(external_id), str(chat_id), buyer, title, lot_id, category, amount, S.now(), nick or ""))
     _report(platform, external_id, buyer, title, category, "нашёл: попросил покупателя написать команду")
     if _quiet_scan:
         S.event(platform, f"Нашёл оплаченный заказ {external_id} ({title[:60]}) по команде покупателя")
@@ -337,7 +360,7 @@ def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
         if p:
             S.execute("DELETE FROM pending WHERE platform=? AND external_id=?", (platform, p["external_id"]))
             on_new_order(platform, p["external_id"], p["chat_id"], p["buyer"] or "", p["title"] or "",
-                         p["amount"] or 1, p["lot_id"], p["category"])
+                         p["amount"] or 1, p["lot_id"], p["category"], nick=p.get("nick") or "")
             return
         active = S.row(f"SELECT * FROM orders WHERE platform=? AND chat_id=? AND status IN ({','.join('?' * len(S.ACTIVE))}) "
                        "ORDER BY id DESC LIMIT 1", (platform, chat_id, *S.ACTIVE))
@@ -360,6 +383,8 @@ def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
     if oo:
         on_offer_message(oo, text)
         return
+    if _fix_order_nick(platform, chat_id, text):
+        return
     om = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
                (platform, chat_id, S.AWAITING_MODE))
     if om:
@@ -380,12 +405,35 @@ def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
         if not autoreply(platform, chat_id, text, o):
             S.send_to_buyer(o, S.template("msg_bad_nick"))
         return
+    accept_nick(o, nick)
+
+
+def _fix_order_nick(platform: str, chat_id: str, text: str) -> bool:
+    """Ник взяли из заказа, а покупатель пишет другой ник одним словом: исправляем, пока бот ещё не начал выдачу."""
+    o = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status IN (?,?) ORDER BY id DESC LIMIT 1",
+              (platform, chat_id, S.AWAITING_MODE, S.QUEUED))
+    if not o or "Ник взят из заказа" not in (o.get("history") or ""):
+        return False
+    t = (text or "").strip().lstrip("@")
+    if len(t.split()) != 1 or parse_mode(t) or _is_command(t):
+        return False
+    nick = fruits.parse_nick(t)
+    if not nick or nick.lower() in STOP_WORDS or nick.lower() == (o.get("nick") or "").lower():
+        return False
+    if roblox_lookup(nick) is None:
+        return False  # такого игрока нет: это просто сообщение, а не ник
+    S.update_order(o["id"], f"Покупатель исправил ник: {nick}", status=S.AWAITING_NICK, nick=None)
+    accept_nick(S.order(o["id"]), nick)
+    return True
+
+
+def accept_nick(o: dict, nick: str) -> None:
     user_id = ""
     if S.get_setting("check_nick_roblox") == "1" or _mode_setting() != S.TO_BOT:
         real = roblox_lookup(nick)
         if real is None:
             S.send_to_buyer(o, S.template("msg_nick_not_found", nick=nick))
-            S.add_history(o["id"], f"Покупатель прислал ник {nick}, в Roblox такого нет")
+            S.add_history(o["id"], f"Ник {nick}: в Roblox такого нет, ждём правильный")
             return
         if real:
             nick, user_id = real["name"], real["id"]

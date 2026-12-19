@@ -25,6 +25,23 @@ def _chat_key(a: int, b: int) -> str:
     return f"users-{x}-{y}"
 
 
+def _order_nick(acc, order_id) -> str:
+    """Ник, который покупатель указал при оплате на FunPay («Имя персонажа», «Ник» в полях лота)."""
+    try:
+        full = acc.get_order(order_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Не открыл заказ FunPay %s: %s", order_id, e)
+        return ""
+    fields = []
+    if getattr(full, "player", None):
+        fields.append(("ник персонажа", full.player))
+    for f in (getattr(full, "fields", None) or {}).values():
+        v = getattr(f, "value", "")
+        if isinstance(v, str):
+            fields.append((getattr(f, "name", "") or "", v))
+    return logic.nick_from_order(fields)
+
+
 def _handle_event(acc, event):
     from FunPayAPI.common.enums import EventTypes
 
@@ -38,7 +55,7 @@ def _handle_event(acc, event):
         sub = getattr(o, "subcategory", None)
         category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
         logic.on_new_order(PLATFORM, o.id, str(o.chat_id), o.buyer_username or "", title, getattr(o, "amount", 1) or 1,
-                           category=category)
+                           category=category, nick=_order_nick(acc, o.id))
     elif t is EventTypes.NEW_MESSAGE:
         m = event.message
         if not m.text or m.by_bot or not m.author_id or m.author_id == acc.id:
@@ -75,7 +92,7 @@ def _scan_once(acc):
             # заказ пришёл, пока бот работал, но событие о нём потерялось: начинаем выдачу сразу, без команды
             log.info("FunPay: заказ %s пришёл при работающем боте, но события не было. Беру его сейчас", o.id)
             if logic.on_new_order(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
-                                  getattr(o, "amount", 1) or 1, category=category):
+                                  getattr(o, "amount", 1) or 1, category=category, nick=_order_nick(acc, o.id)):
                 S.event(PLATFORM, f"Заказ {o.id} пойман проверкой (уведомление FunPay не пришло), выдача началась")
                 logic._report(PLATFORM, o.id, o.buyer_username or "", o.description or "", category, "взят в работу")
                 found += 1
