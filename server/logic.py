@@ -167,7 +167,70 @@ def set_mode(order_id: int, mode: str, notify: bool = True):
         _after_ready(S.order(order_id))
 
 
+def offer_need(fruit: str | None) -> int | None:
+    pr = fruits.price(fruit)
+    if not pr:
+        return None
+    try:
+        ratio = float(S.get_setting("offer_ratio") or 0.6)
+    except ValueError:
+        ratio = 0.6
+    return int(pr * ratio)
+
+
+def _fmt_beli(n: int) -> str:
+    return f"{n:,}".replace(",", " ")
+
+
+def _ask_offer(o: dict) -> bool:
+    """Перед выдачей спрашиваем, какие фрукты покупатель положит в трейд. True — спросили."""
+    if S.get_setting("offer_enabled") != "1" or o.get("offer_fruits") or not o.get("chat_id"):
+        return False
+    need = offer_need(o["fruit"])
+    if not need:
+        return False
+    S.update_order(o["id"], "Ждём, какие фрукты покупатель положит в трейд", status=S.AWAITING_OFFER)
+    S.send_to_buyer(o, S.template("msg_ask_offer", need=_fmt_beli(need), fruit=o["fruit"], nick=o["nick"]))
+    return True
+
+
+NO_WORDS = {"нет", "неа", "нету", "ничего", "no", "none", "не", "нет фруктов"}
+
+
+def set_offer(order_id: int, offer: dict[str, int], notify: bool = True):
+    o = S.order(order_id)
+    if not o:
+        return
+    text = ", ".join(f"{k} x{v}" if v > 1 else k for k, v in offer.items())
+    S.update_order(order_id, f"Покупатель положит в трейд: {text}" if offer else "Без фруктов покупателя",
+                   offer_fruits=json.dumps(offer, ensure_ascii=False) if offer else "{}",
+                   status=S.QUEUED if o["status"] == S.AWAITING_OFFER else o["status"])
+    o = S.order(order_id)
+    if notify:
+        if offer:
+            S.send_to_buyer(o, S.template("msg_offer_ok", offer=text, fruit=o["fruit"]))
+        _after_ready(o)
+
+
+def on_offer_message(o: dict, text: str) -> None:
+    need = offer_need(o["fruit"]) or 0
+    offer = fruits.parse_fruit_list(text)
+    if not offer:
+        if text.strip().lower().strip(".!") in NO_WORDS:
+            S.send_to_buyer(o, S.template("msg_offer_none", need=_fmt_beli(need)))
+        elif not autoreply(o["platform"], o["chat_id"], text, o):
+            S.send_to_buyer(o, S.template("msg_ask_offer", need=_fmt_beli(need), fruit=o["fruit"], nick=o["nick"]))
+        return
+    have = sum((fruits.price(k) or 0) * v for k, v in offer.items())
+    if need and have < need:
+        S.send_to_buyer(o, S.template("msg_offer_low", have=_fmt_beli(have), need=_fmt_beli(need)))
+        return
+    set_offer(o["id"], offer)
+
+
 def _after_ready(o: dict):
+    if o["status"] == S.QUEUED and _ask_offer(o):
+        return
     if o["status"] == S.QUEUED:
         S.send_to_buyer(o, S.template("msg_queued", nick=o["nick"], fruit=o["fruit"], position=S.queue_position(o["id"])))
     elif o["status"] == S.NEEDS_FRUIT:
@@ -175,6 +238,11 @@ def _after_ready(o: dict):
 
 
 def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
+    oo = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
+               (platform, chat_id, S.AWAITING_OFFER))
+    if oo:
+        on_offer_message(oo, text)
+        return
     om = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
                (platform, chat_id, S.AWAITING_MODE))
     if om:
@@ -273,6 +341,17 @@ def heartbeat(acc: dict, fruit_list: dict | None, place_id: str, server_id: str,
     S.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*fields.values(), acc["id"]))
 
 
+def offer_list(o: dict) -> list[str]:
+    try:
+        d = json.loads(o.get("offer_fruits") or "{}")
+    except ValueError:
+        return []
+    out: list[str] = []
+    for k, v in (d or {}).items():
+        out += [k] * int(v or 0)
+    return out
+
+
 def current_job(acc: dict) -> dict | None:
     return S.row("SELECT * FROM orders WHERE account_id=? AND status IN (?,?) ORDER BY id LIMIT 1",
                  (acc["id"], S.ASSIGNED, S.TRADING))
@@ -297,10 +376,18 @@ def claim(acc: dict, wait_minutes: int = 10) -> dict | None:
         else:
             return None
     if o.get("join_mode") == S.TO_BUYER:
-        S.send_to_buyer(o, S.template("msg_assigned_to_buyer", fruit=o["fruit"], account=acc["username"], nick=o["nick"]))
+        msg = S.template("msg_assigned_to_buyer", fruit=o["fruit"], account=acc["username"], nick=o["nick"])
     else:
-        S.send_to_buyer(o, S.template("msg_assigned", fruit=o["fruit"], link=join_link(acc), account=acc["username"],
-                                      nick=o["nick"], wait=wait_minutes))
+        msg = S.template("msg_assigned", fruit=o["fruit"], link=join_link(acc), account=acc["username"],
+                         nick=o["nick"], wait=wait_minutes)
+    offer = offer_list(o)
+    if offer:
+        what = ", ".join(offer)
+        if "ничего не клади, просто прими" in msg:
+            msg = msg.replace("ничего не клади, просто прими", f"положи в трейд {what} и прими")
+        else:
+            msg += f"\nВ трейд положи: {what}."
+    S.send_to_buyer(o, msg)
     return o
 
 
@@ -392,6 +479,9 @@ def maintenance():
     # покупатель долго не выбирает, кто к кому заходит: берём вариант по умолчанию
     for o in S.rows("SELECT * FROM orders WHERE status=? AND updated_at<?", (S.AWAITING_MODE, S.now() - 600)):
         set_mode(o["id"], S.get_setting("join_mode_default") or S.TO_BOT)
+    # покупатель долго не пишет, какие фрукты положит: ставим в очередь, в игре бот подождёт, пока он доложит
+    for o in S.rows("SELECT * FROM orders WHERE status=? AND updated_at<?", (S.AWAITING_OFFER, S.now() - 900)):
+        set_offer(o["id"], {}, notify=True)
     for o in S.rows("SELECT * FROM orders WHERE status=?", (S.ASSIGNED,)):
         acc = S.row("SELECT * FROM accounts WHERE id=?", (o["account_id"],))
         if acc is None or not S.account_online(acc):

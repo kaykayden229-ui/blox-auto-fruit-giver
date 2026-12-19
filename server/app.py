@@ -609,7 +609,8 @@ def agent_poll(key: str, want: int = 0, fruits_json: str = "", place: str = "", 
         "account": acc["username"],
         "warn": warn,
         "order": {"id": job["id"], "fruit": job["fruit"], "nick": job["nick"], "status": job["status"],
-                  "mode": job.get("join_mode") or S.TO_BOT} if job else None,
+                  "mode": job.get("join_mode") or S.TO_BOT, "offer": logic.offer_list(job),
+                  "eat": S.get_setting("offer_eat") == "1"} if job else None,
         "tables": _tables().get(str(place), []) if place else [],
     })
 

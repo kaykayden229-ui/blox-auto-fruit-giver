@@ -12,6 +12,7 @@ DB_PATH = os.path.join(DATA_DIR, "autogive.db")
 # Статусы заказа
 AWAITING_NICK = "awaiting_nick"   # ждём ник Roblox от покупателя
 AWAITING_MODE = "awaiting_mode"   # ждём ответ: бот заходит к покупателю или покупатель к боту
+AWAITING_OFFER = "awaiting_offer" # ждём, какие свои фрукты покупатель положит в трейд (правило 40%)
 NEEDS_FRUIT = "needs_fruit"       # не поняли, какой фрукт, нужно указать в панели
 QUEUED = "queued"                 # в очереди на выдачу
 ASSIGNED = "assigned"             # взят аккаунтом, ждём покупателя в игре
@@ -19,7 +20,7 @@ TRADING = "trading"               # покупатель в игре, идёт �
 DONE = "done"
 FAILED = "failed"
 CANCELLED = "cancelled"
-ACTIVE = (AWAITING_NICK, AWAITING_MODE, NEEDS_FRUIT, QUEUED, ASSIGNED, TRADING)
+ACTIVE = (AWAITING_NICK, AWAITING_MODE, AWAITING_OFFER, NEEDS_FRUIT, QUEUED, ASSIGNED, TRADING)
 
 # Кто к кому заходит
 TO_BOT = "to_bot"       # покупатель заходит на сервер бота по ссылке
@@ -62,6 +63,20 @@ DEFAULT_SETTINGS = {
     "category_filter": "Blox Fruits",   # заказы и товары только из этого раздела площадки (пусто = все)
     "join_mode": "ask",          # ask | to_bot | to_buyer
     "join_mode_default": "to_bot",
+    "offer_enabled": "1",       # спрашивать, какие фрукты покупатель положит в трейд (правило 40%)
+    "offer_ratio": "0.6",
+    "offer_eat": "1",           # после трейда бот съедает фрукты покупателя по одному       # с его стороны нужно не меньше этой доли цены фрукта (40% разницы -> 0.6)
+    "msg_ask_offer": (
+        "Игра не даёт отдать фрукт бесплатно: в трейде разница ценности должна быть не больше 40%.\n"
+        "Поэтому с твоей стороны нужно положить свои фрукты примерно на {need} Beli или дороже.\n"
+        "Напиши, какие фрукты из твоего инвентаря положишь (например: Spin, Bomb). Бот их заберёт и съест, тебе они не вернутся."
+    ),
+    "msg_offer_low": "Этого мало: {have} Beli, а нужно примерно {need} Beli. Добавь ещё фрукт и напиши весь список заново.",
+    "msg_offer_none": (
+        "Без фруктов с твоей стороны игра не даст провести обмен. Купи любой дешёвый фрукт у дилера "
+        "(на сумму от {need} Beli) и напиши его название."
+    ),
+    "msg_offer_ok": "Принято: положишь в трейд {offer}. Бот их заберёт и съест.",
     "msg_ask_mode": (
         "Как тебе удобнее получить фрукт?\n"
         "1 — бот сам зайдёт к тебе на сервер (в Roblox: Настройки → Конфиденциальность → «Кто может присоединиться ко мне» = Все)\n"
@@ -119,7 +134,8 @@ def conn() -> sqlite3.Connection:
 
 def _migrate(c: sqlite3.Connection):
     cols = {r[1] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
-    for name, ddl in [("lot_id", "TEXT"), ("join_mode", "TEXT DEFAULT ''"), ("buyer_user_id", "TEXT DEFAULT ''")]:
+    for name, ddl in [("lot_id", "TEXT"), ("join_mode", "TEXT DEFAULT ''"), ("buyer_user_id", "TEXT DEFAULT ''"),
+                       ("offer_fruits", "TEXT DEFAULT ''")]:
         if name not in cols:
             c.execute(f"ALTER TABLE orders ADD COLUMN {name} {ddl}")
     acols = {r[1] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}

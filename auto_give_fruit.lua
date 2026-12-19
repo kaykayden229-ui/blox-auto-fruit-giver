@@ -1992,6 +1992,99 @@ local function goToBuyer(order, startedAt)
     return nil
 end
 
+-- Правило 40%: покупатель положил в трейд свои фрукты. Бот достаёт их из инвентаря по одному,
+-- съедает и умирает (ресет), чтобы освободиться, и только потом берёт следующий фрукт.
+local EAT_WORDS = { "eat", "yes", "confirm", "съесть", "да" }
+
+local function waitAlive(timeout)
+    local t0 = os.clock()
+    while os.clock() - t0 < (timeout or 30) do
+        if getCharacter() then return true end
+        task.wait(0.5)
+    end
+    return false
+end
+
+local function findFruitTool(name)
+    local key = tostring(name):lower():gsub("%-.*$", "")
+    local function scan(parent)
+        if not parent then return nil end
+        for _, t in ipairs(parent:GetChildren()) do
+            if t:IsA("Tool") and t.Name:lower():find(key, 1, true) and t.Name:lower():find("fruit", 1, true) then return t end
+        end
+        return nil
+    end
+    return scan(LocalPlayer:FindFirstChildOfClass("Backpack")) or scan(LocalPlayer.Character)
+end
+
+local function clickEatConfirm()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then return false end
+    for _, b in ipairs(pg:GetDescendants()) do
+        if (b:IsA("TextButton") or b:IsA("ImageButton")) and b.Visible then
+            local txt = b:IsA("TextButton") and b.Text or ""
+            if txt == "" then
+                local l = b:FindFirstChildWhichIsA("TextLabel")
+                txt = l and l.Text or ""
+            end
+            txt = txt:lower()
+            for _, w in ipairs(EAT_WORDS) do
+                if txt == w or txt:find("^" .. w .. "[%s!%.]") then
+                    clickGuiButton(b)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function eatOneFruit(name)
+    if not waitAlive(30) then return false, "персонаж не появился" end
+    local tool = findFruitTool(name)
+    if not tool then
+        pcall(invokeComm, "LoadFruit", toInternalFruit(name))
+        for _ = 1, 20 do
+            tool = findFruitTool(name)
+            if tool then break end
+            task.wait(0.5)
+        end
+    end
+    if not tool then return false, "не достал " .. tostring(name) .. " из инвентаря" end
+    local _, hum = getCharacter()
+    if not hum then return false, "персонаж умер" end
+    pcall(function() hum:EquipTool(tool) end)
+    task.wait(0.6)
+    for _ = 1, 16 do
+        pcall(function() tool:Activate() end)
+        task.wait(0.5)
+        clickEatConfirm()
+        if tool.Parent == nil then break end
+    end
+    if tool.Parent ~= nil then return false, "не получилось съесть " .. tostring(name) end
+    return true
+end
+
+local function eatReceivedFruits(list)
+    for i, name in ipairs(list) do
+        setStatus(("Съедаю фрукты покупателя: %s (%d/%d)"):format(tostring(name), i, #list), CONFIG.Colors.Accent)
+        local ok, err = eatOneFruit(name)
+        if ok then
+            log("Съел " .. tostring(name), CONFIG.Colors.SubText)
+        else
+            logError("Правило 40%: " .. tostring(err))
+        end
+        -- умираем (ресет) и ждём возрождения, потом следующий фрукт
+        pcall(function()
+            local _, hum = getCharacter()
+            if hum then hum.Health = 0 end
+        end)
+        task.wait(2)
+        waitAlive(40)
+        task.wait(1)
+    end
+end
+
 local function runServerJob(order, myLoop)
     ServerMode.busy = true
     ServerMode.order = order
@@ -2067,6 +2160,12 @@ local function runServerJob(order, myLoop)
             log("Заказ #" .. tostring(order.id) .. " снят в панели во время выдачи", CONFIG.Colors.Warn)
         elseif Runtime.lastResult == "done" then
             serverReport(order.id, "done", buyer.Name)
+            if order.eat and type(order.offer) == "table" and #order.offer > 0 then
+                standUp()
+                ServerMode.statusText = "съедаю фрукты покупателя"
+                local okE, errE = pcall(eatReceivedFruits, order.offer)
+                if not okE then logError("Правило 40%: " .. tostring(errE)) end
+            end
         else
             local reason = Runtime.lastError
             if not reason and buyer.Parent ~= Players then reason = "покупатель вышел с сервера" end

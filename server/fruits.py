@@ -181,6 +181,44 @@ def parse_login_line(line: str) -> tuple[str, str, dict[str, int]] | None:
     return nick, pw, fr
 
 
+# Цена фрукта у дилера в Beli (примерно, для правила «разница в трейде не больше 40%»).
+# Настоящую разницу бот видит в окне трейда, эти цифры нужны только чтобы заранее подсказать покупателю.
+PRICES = {
+    "Rocket": 5_000, "Spin": 7_500, "Blade": 30_000, "Spring": 60_000, "Bomb": 80_000, "Smoke": 100_000,
+    "Spike": 180_000, "Flame": 250_000, "Eagle": 300_000, "Ice": 350_000, "Sand": 420_000, "Dark": 500_000,
+    "Ghost": 940_000, "Diamond": 600_000, "Light": 650_000, "Rubber": 750_000, "Creation": 1_400_000,
+    "Magma": 850_000, "Quake": 1_000_000, "Buddha": 1_200_000, "Love": 1_300_000, "Spider": 1_500_000,
+    "Sound": 1_700_000, "Phoenix": 1_800_000, "Portal": 1_900_000, "Lightning": 2_100_000, "Pain": 2_300_000,
+    "Blizzard": 2_400_000, "Gravity": 2_500_000, "Mammoth": 2_700_000, "T-Rex": 2_700_000, "Dough": 2_800_000,
+    "Shadow": 2_900_000, "Venom": 3_000_000, "Yeti": 3_000_000, "Gas": 3_200_000, "Control": 3_200_000,
+    "Spirit": 3_400_000, "Dragon": 3_500_000, "Tiger": 5_000_000, "Kitsune": 8_000_000,
+}
+
+
+def price(name: str | None) -> int | None:
+    return PRICES.get(canonical(name) or "") if name else None
+
+
+def parse_fruit_list(text: str) -> dict[str, int]:
+    """«Spin, Bomb x2 и газ» -> {'Spin': 1, 'Bomb': 2, 'Gas': 1}."""
+    out: dict[str, int] = {}
+    for part in re.split(r"[,;\n/|+]+|\s+и\s+|\s+and\s+", text or "", flags=re.IGNORECASE):
+        part = part.strip(" .!-—–:\t")
+        if not part:
+            continue
+        cnt = 1
+        mm = re.fullmatch(r"(.+?)\s*[x×х\*]\s*(\d+)", part, flags=re.IGNORECASE) or re.fullmatch(r"(\d+)\s*[x×х\*]?\s*(.+)", part)
+        if mm:
+            a, b = mm.group(1), mm.group(2)
+            cnt, part = (int(a), b) if a.isdigit() else (int(b), a)
+        words = [part] if is_known(part) else part.split()
+        for w in words:
+            if is_known(w):
+                c = canonical(w)
+                out[c] = out.get(c, 0) + min(cnt, 10)
+    return out
+
+
 def _norm(t: str) -> str:
     return re.sub(r"[^0-9a-zа-яё]+", "", (t or "").lower())
 

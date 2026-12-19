@@ -444,8 +444,8 @@ def _has_fruit(acc: dict) -> bool:
 def _demand() -> dict[str, int]:
     """Сколько заказов ждут каждый фрукт. Считаем и тех, кто ещё пишет ник: аккаунт успеет загрузиться."""
     out: dict[str, int] = {}
-    for o in S.rows("SELECT fruit FROM orders WHERE fruit IS NOT NULL AND account_id IS NULL AND status IN (?,?,?)",
-                    (S.AWAITING_NICK, S.AWAITING_MODE, S.QUEUED)):
+    for o in S.rows("SELECT fruit FROM orders WHERE fruit IS NOT NULL AND account_id IS NULL AND status IN (?,?,?,?)",
+                    (S.AWAITING_NICK, S.AWAITING_MODE, S.AWAITING_OFFER, S.QUEUED)):
         out[o["fruit"]] = out.get(o["fruit"], 0) + 1
     return out
 
