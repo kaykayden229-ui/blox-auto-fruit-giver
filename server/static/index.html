@@ -146,6 +146,12 @@
 
     <section id="tab-orders">
       <div class="head"><h1>Заказы</h1><span class="sp"></span><button class="btn" id="toggleManual">+ Заказ вручную</button></div>
+      <div class="card">
+        <h2>Оплаченные заказы на площадках</h2>
+        <p class="muted" style="margin-top:-6px">Бот сам проверяет их каждые 2 минуты, а новые ловит сразу. Если заказа нет в списке ниже, нажми кнопку: увидишь, что бот видит на площадке и почему не берёт заказ.</p>
+        <div class="row"><button class="btn primary" id="scanNow">Проверить сейчас</button><span class="faint" id="scanState"></span></div>
+        <div id="scanOut"></div>
+      </div>
       <div class="card" id="manualCard" style="display:none">
         <h2>Новый заказ вручную</h2>
         <p class="muted" style="margin-top:-6px">Для заказов из других мест или для проверки. Сразу встаёт в очередь.</p>
@@ -786,6 +792,24 @@ $("#pokVerify").onclick = async () => {
   } finally { $("#pokVerify").disabled = false; }
 };
 $("#pokCode").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pokVerify").click(); });
+$("#scanNow").onclick = async () => {
+  $("#scanNow").disabled = true;
+  $("#scanState").textContent = "Проверяю…";
+  try {
+    const r = await api("POST", "/api/scan");
+    const names = { playerok: "Playerok", funpay: "FunPay" };
+    $("#scanOut").innerHTML = Object.entries(r).map(([k, v]) => {
+      const head = `<p><b>${names[k] || esc(k)}</b>: ` + (v.error ? `<span style="color:var(--bad,#f66)">${esc(v.error)}</span>` : `оплаченных заказов ${esc(v.total ?? 0)}`) + "</p>";
+      if (!v.orders.length) return head;
+      return head + `<table><thead><tr><th>№</th><th>Покупатель</th><th>Товар</th><th>Что решил бот</th></tr></thead><tbody>` +
+        v.orders.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(o.buyer)}</td><td>${esc(o.title)}<div class="faint">${esc(o.category)}</div></td><td>${esc(o.verdict)}</td></tr>`).join("") +
+        "</tbody></table>";
+    }).join("");
+    $("#scanState").textContent = "";
+    S = await api("GET", "/api/state"); render();
+  } catch (e) { $("#scanState").textContent = String(e.message || e); }
+  finally { $("#scanNow").disabled = false; }
+};
 $("#saikoInstall").onclick = async () => {
   $("#saikoInstall").disabled = true;
   try {

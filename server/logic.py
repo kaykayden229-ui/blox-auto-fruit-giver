@@ -250,25 +250,64 @@ _quiet_scan = False          # перепроверка по команде по
 _skipped_seen: set = set()   # чтобы не засорять ленту одним и тем же пропущенным заказом каждые 10 минут
 
 
+scan_report: dict = {}       # последняя проверка оплаченных заказов: что бот решил по каждому
+
+
+def _report(platform: str, external_id: str, buyer: str, title: str, category: str | None, verdict: str):
+    scan_report.setdefault(platform, {})[str(external_id)] = {
+        "id": str(external_id), "buyer": buyer, "title": (title or "")[:120], "category": (category or "")[:80],
+        "verdict": verdict, "ts": S.now()}
+
+
+def revive_order(o: dict, why: str) -> None:
+    """Заказ всё ещё оплачен на площадке, а у нас он «не выдан» (ошибка автовыдачи): начинаем заново."""
+    S.execute("UPDATE orders SET status=?, account_id=NULL, error='', attempts=0, assigned_at=NULL, updated_at=? WHERE id=?",
+              (S.AWAITING_NICK if not o.get("nick") else S.status_after_nick(o.get("fruit")), S.now(), o["id"]))
+    S.add_history(o["id"], "Перезапущен: " + why)
+    S.event(o["platform"], f"Заказ #{o['id']} перезапущен: {why}")
+    o = S.order(o["id"])
+    if o["status"] == S.AWAITING_NICK:
+        S.send_to_buyer(o, S.template("msg_greeting", fruit=o.get("fruit") or o.get("item_title") or ""))
+    else:
+        _after_ready(o)
+
+
 def on_old_deal(platform: str, external_id: str, chat_id: str, buyer: str, title: str,
                 lot_id: str | None = None, category: str | None = None, amount: int = 1) -> bool:
-    """Заказ оплачен, пока бота не было. Не начинаем сами, а просим покупателя написать команду.
-    True — написали покупателю."""
-    if S.get_setting("old_orders_enabled") != "1" or not chat_id:
-        return False
-    if S.row("SELECT id FROM orders WHERE platform=? AND external_id=?", (platform, str(external_id))):
+    """Заказ оплачен, пока бота не было (или бот его пропустил). Не начинаем сами, а просим покупателя
+    написать команду. True — написали покупателю."""
+    ex = S.row("SELECT * FROM orders WHERE platform=? AND external_id=?", (platform, str(external_id)))
+    if ex:
+        verdict = f"уже в панели: заказ #{ex['id']}, статус «{ex['status']}»"
+        if ex["status"] == S.FAILED:
+            verdict += ". Всё ещё оплачен: покупатель может написать команду, и выдача начнётся заново"
+        _report(platform, external_id, buyer, title, category, verdict)
         return False
     if S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (platform, str(external_id))):
+        _report(platform, external_id, buyer, title, category, "ждём, когда покупатель напишет команду")
         return False
-    if not section_ok(category, title) or not fruits.detect(title, rules()):
+    if S.get_setting("old_orders_enabled") != "1" or not chat_id:
+        _report(platform, external_id, buyer, title, category,
+                "старые заказы выключены в настройках" if chat_id else "площадка не дала чат покупателя")
+        return False
+    if not section_ok(category, title):
+        _report(platform, external_id, buyer, title, category, f"не из раздела «{S.get_setting('category_filter')}»")
+        why = "не из нужного раздела"
+    elif not fruits.detect(title, rules()):
+        _report(platform, external_id, buyer, title, category, "не понял, какой фрукт: добавь правило во вкладке «Товары»")
+        why = "фрукт не распознан"
+    else:
+        why = ""
+    if why:
         key = (platform, str(external_id))
         if key not in _skipped_seen:
             _skipped_seen.add(key)
-            S.event(platform, f"Оплаченный заказ {external_id} бот не трогает (не фрукт Blox Fruits): {title[:80]}")
+            S.event(platform, f"Оплаченный заказ {external_id} бот не трогает ({why}): {title[:80]} [{(category or '')[:40]}]")
         return False
     S.execute("INSERT INTO pending(platform,external_id,chat_id,buyer,title,lot_id,category,amount,notified_at) "
               "VALUES(?,?,?,?,?,?,?,?,?)",
               (platform, str(external_id), str(chat_id), buyer, title, lot_id, category, amount, S.now()))
+    _report(platform, external_id, buyer, title, category, "нашёл: попросил покупателя написать команду")
     if _quiet_scan:
         S.event(platform, f"Нашёл оплаченный заказ {external_id} ({title[:60]}) по команде покупателя")
         return True
@@ -302,6 +341,14 @@ def on_buyer_message(platform: str, chat_id: str, text: str) -> None:
             return
         active = S.row(f"SELECT * FROM orders WHERE platform=? AND chat_id=? AND status IN ({','.join('?' * len(S.ACTIVE))}) "
                        "ORDER BY id DESC LIMIT 1", (platform, chat_id, *S.ACTIVE))
+        if not active:
+            # заказ «не выдан» из-за ошибки, но на площадке он всё ещё оплачен: начинаем заново
+            paid = {k for k, v in (scan_report.get(platform) or {}).items() if v.get("verdict", "").startswith("уже в панели")}
+            failed = S.row("SELECT * FROM orders WHERE platform=? AND chat_id=? AND status=? ORDER BY id DESC LIMIT 1",
+                           (platform, chat_id, S.FAILED))
+            if failed and str(failed["external_id"]) in paid:
+                revive_order(failed, "покупатель написал команду, заказ на площадке ещё оплачен")
+                return
         if not active:
             S.event(platform, f"Покупатель написал команду, но оплаченного заказа на фрукт не нашлось (чат {chat_id})")
             S.execute("INSERT INTO outbox(platform,chat_id,text,order_id,created_at) VALUES(?,?,?,?,?)",

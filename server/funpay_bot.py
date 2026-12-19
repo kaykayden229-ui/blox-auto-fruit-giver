@@ -52,6 +52,15 @@ def _handle_event(acc, event):
             logic.on_order_cancelled(PLATFORM, event.order.id, "возврат на FunPay")
 
 
+def _paid_after_start(o) -> bool:
+    d = getattr(o, "date", None)
+    started = state.get("started_at") or 0
+    try:
+        return bool(d and started and d.timestamp() >= started - 5)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _scan_once(acc):
     _, orders, *_ = acc.get_sales(state="paid", include_closed=False, include_refunded=False)
     found = 0
@@ -61,6 +70,16 @@ def _scan_once(acc):
         sub = getattr(o, "subcategory", None)
         category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
         chat = str(o.chat_id) if getattr(o, "chat_id", None) else _chat_key(o.buyer_id, acc.id)
+        if _paid_after_start(o) and not S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(o.id))) \
+                and not S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(o.id))):
+            # заказ пришёл, пока бот работал, но событие о нём потерялось: начинаем выдачу сразу, без команды
+            log.info("FunPay: заказ %s пришёл при работающем боте, но события не было. Беру его сейчас", o.id)
+            if logic.on_new_order(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
+                                  getattr(o, "amount", 1) or 1, category=category):
+                S.event(PLATFORM, f"Заказ {o.id} пойман проверкой (уведомление FunPay не пришло), выдача началась")
+                logic._report(PLATFORM, o.id, o.buyer_username or "", o.description or "", category, "взят в работу")
+                found += 1
+                continue
         found += 1 if logic.on_old_deal(PLATFORM, o.id, chat, o.buyer_username or "", o.description or "",
                                         category=category, amount=getattr(o, "amount", 1) or 1) else 0
     return len(orders), found
@@ -75,7 +94,7 @@ def _scan_old_orders(acc, stop):
             log.info("FunPay: оплаченных заказов %s, новых для автовыдачи %s", total, found)
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые заказы: %s", traceback.format_exc(limit=2))
-        stop.wait(600)
+        stop.wait(120)
 
 
 def _run():

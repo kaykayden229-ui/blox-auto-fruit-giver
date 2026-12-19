@@ -60,8 +60,10 @@ def _scan_once(acc):
     deals = getattr(page, "deals", None) or []
     found = 0
     for deal in deals:
-        if S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))) or \
-                S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))):
+        known = (logic.scan_report.get(PLATFORM) or {}).get(str(deal.id))
+        if known and (S.row("SELECT 1 FROM orders WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id))) or
+                      S.row("SELECT 1 FROM pending WHERE platform=? AND external_id=?", (PLATFORM, str(deal.id)))):
+            known["ts"] = S.now()
             continue
         if getattr(deal, "chat", None) is None or getattr(deal, "item", None) is None:
             deal = acc.get_deal(deal.id)  # в списке сделки неполные
@@ -86,7 +88,7 @@ def _scan_old_deals(acc, stop):
             log.info("Playerok: оплаченных сделок %s, новых для автовыдачи %s", total, found)
         except Exception:  # noqa: BLE001
             log.warning("Не проверил старые сделки: %s", traceback.format_exc(limit=2))
-        stop.wait(600)
+        stop.wait(120)
 
 
 def _handle_event(acc, event):

@@ -459,6 +459,28 @@ class ManualOrderIn(BaseModel):
     note: str = ""
 
 
+@app.post("/api/scan", dependencies=[Depends(panel_auth)])
+def scan_now():
+    """Сразу проверяет оплаченные заказы на площадках и показывает, что бот решил по каждому."""
+    result = {}
+    for name, st in (("playerok", playerok_bot.state), ("funpay", funpay_bot.state)):
+        info = {"connected": bool(st.get("running")), "error": st.get("error") or "", "total": None, "orders": []}
+        hook = logic.rescan_hooks.get(name)
+        if not st.get("running") or not hook:
+            info["error"] = info["error"] or "площадка не подключена"
+        else:
+            try:
+                total, _found = hook()
+                info["total"] = total
+            except Exception as e:  # noqa: BLE001
+                info["error"] = f"не получилось запросить заказы: {e}"
+        cutoff = time.time() - 15
+        rep = logic.scan_report.get(name) or {}
+        info["orders"] = sorted([v for v in rep.values() if v.get("ts", 0) >= cutoff], key=lambda v: v["id"], reverse=True)
+        result[name] = info
+    return result
+
+
 @app.post("/api/orders", dependencies=[Depends(panel_auth)])
 def manual_order(body: ManualOrderIn):
     nick = body.nick.strip().lstrip("@")
