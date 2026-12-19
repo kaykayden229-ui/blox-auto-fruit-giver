@@ -375,6 +375,67 @@ def _do_login(acc_id: int, username: str, password: str):
                 pass
 
 
+# ---------------- автозапуск Saiko ----------------
+AUTOEXEC_NAMES = ("autoexec", "AutoExec", "autoexecute", "auto-exec")
+_saiko_cache: tuple[float, list[str]] = (0.0, [])
+
+
+def _autoexec_dir(base: str) -> str | None:
+    for n in AUTOEXEC_NAMES:
+        p = os.path.join(base, n)
+        if os.path.isdir(p):
+            return p
+    return None
+
+
+def find_saiko_dirs() -> list[str]:
+    """Ищет папку Saiko в обычных местах (Рабочий стол, Загрузки, Документы, AppData). Не глубже 3 уровней."""
+    global _saiko_cache
+    if time.time() - _saiko_cache[0] < 60:
+        return _saiko_cache[1]
+    home = os.path.expanduser("~")
+    roots = [os.path.join(home, x) for x in ("Desktop", "Downloads", "Documents", "OneDrive\\Desktop",
+                                               "OneDrive\\Рабочий стол", "Рабочий стол")]
+    roots += [os.environ.get(x, "") for x in ("LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)")]
+    found: list[str] = []
+    for root in [r for r in roots if r and os.path.isdir(r)]:
+        base_depth = root.rstrip("\\/").count(os.sep)
+        for dirpath, dirnames, _ in os.walk(root):
+            if dirpath.count(os.sep) - base_depth >= 3:
+                dirnames[:] = []
+            if "saiko" in os.path.basename(dirpath).lower() and dirpath not in found:
+                found.append(dirpath)
+                dirnames[:] = []
+            elif len(found) >= 10:
+                break
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("node_modules", "windows", "$recycle.bin")]
+    found.sort(key=lambda d: (_autoexec_dir(d) is None, len(d)))
+    _saiko_cache = (time.time(), found)
+    return found
+
+
+def install_autoexec(base: str, snippet: str) -> str:
+    """Кладёт строки автовыдачи в autoexec Saiko. Если папки autoexec нет, создаёт её."""
+    if not os.path.isdir(base):
+        raise RuntimeError(f"папки «{base}» нет")
+    target = _autoexec_dir(base) or os.path.join(base, "autoexec")
+    os.makedirs(target, exist_ok=True)
+    file = os.path.join(target, "autogive.lua")
+    with open(file, "w", encoding="utf-8") as f:
+        f.write("-- Автовыдача: этот файл создала панель. Не публикуй его: здесь ключ фермы.\n" + snippet + "\n")
+    return file
+
+
+def refresh_autoexec(snippet: str):
+    """При запуске сервера обновляем файл в autoexec (вдруг поменялся адрес или ключ фермы)."""
+    base = S.get_setting("saiko_dir")
+    if base and os.path.isdir(base):
+        try:
+            install_autoexec(base, snippet)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Не обновил автозапуск Saiko: %s", e)
+
+
 # ---------------- сторож ----------------
 def _has_fruit(acc: dict) -> bool:
     return any(int(n or 0) > 0 for n in S.account_fruits(acc).values())

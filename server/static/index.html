@@ -180,13 +180,15 @@
           <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Фрукт в конце строки важнее выбранного. На крайний случай можно войти по куки: <code>Ник:Пароль:Куки</code> (браузер тогда не нужен). Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
         </div>
         <div class="card">
-          <h2>Как подключить аккаунт к игре</h2>
+          <h2>Подключение аккаунтов к выдаче <span class="muted">автоматически</span></h2>
           <ol class="steps">
-            <li>Зайди этим аккаунтом в Blox Fruits и запусти в Saiko строку ниже.</li>
-            <li>В окне скрипта вставь ключ аккаунта (кнопка «Ключ» в таблице) и нажми «Автовыдача с сервера».</li>
-            <li>Аккаунт станет «в сети», сам пришлёт, что у него лежит, и будет брать подходящие заказы.</li>
+            <li>Нажми «Подключить Saiko»: панель сама найдёт папку Saiko и положит скрипт автовыдачи в её автозапуск.</li>
+            <li>Дальше любой аккаунт, который зайдёт в Blox Fruits с Saiko, сам подключится к выдаче: без ключей и кнопок. Если его нет в списке, он добавится сам, а фрукты пришлёт из инвентаря.</li>
           </ol>
-          <label class="f">Скрипт для Saiko</label>
+          <div class="row"><input id="saikoDir" placeholder="Папка Saiko (найдётся сама)" style="flex:1;min-width:200px"><button class="btn primary" id="saikoInstall">Подключить Saiko</button></div>
+          <p class="faint" id="saikoState"></p>
+          <label class="check"><input type="checkbox" id="s_auto_register"> Сам добавлять в панель аккаунты, которые подключились</label>
+          <label class="f">Или вручную: запусти в Saiko (на этом компьютере аккаунт подключится сам)</label>
           <div class="codebox"><span id="loaderLine"></span><button class="btn sm" id="copyLoader">Копировать</button></div>
         </div>
       </div>
@@ -195,8 +197,8 @@
         <div class="grid2e">
           <div>
             <ol class="steps">
-              <li>Добавь куки аккаунтов: в строке с аккаунтом после фрукта вставь куки <code>_|WARNING:…</code>, или нажми у аккаунта «Куки» или «Войти» (откроется браузер, капчу решаешь сам).</li>
-              <li>В Saiko открой автозапуск (Auto-execute) и вставь туда строки справа. Включи в Saiko автоподключение к Roblox, если оно есть.</li>
+              <li>Войди в аккаунты: добавь их строками <code>Ник:Пароль</code> или нажми у аккаунта «Войти» (откроется браузер, капчу решаешь сам).</li>
+              <li>Нажми «Подключить Saiko» выше (или вставь строки справа в автозапуск Saiko вручную). Включи в Saiko автоподключение к Roblox (auto attach), если оно есть.</li>
               <li>Закрой все окна Roblox, перезапусти <code>start.bat</code> и включи «Автозапуск» ниже.</li>
             </ol>
             <p class="faint" id="notWin" style="display:none">Запуск Roblox работает только когда сервер запущен на Windows.</p>
@@ -392,7 +394,7 @@ const MSG_KEYS = [
 const ORDER_FILTERS = [["attention", "Требуют внимания"], ["active", "В работе"], ["done", "Выдано"], ["failed", "Не выдано"], ["all", "Все"]];
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
-  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
+  "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit", "auto_register"];
 const TEXTS = ["launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
@@ -513,7 +515,7 @@ function renderAuto() {
     [S.is_windows, "Сервер запущен на Windows", "Запуск Roblox работает только на Windows"],
     [plats.length > 0, plats.length ? "Площадки: " + plats.map((p) => PLAT[p] || p).join(", ") : "Площадки: ни одна не включена (вкладка «Площадки»)"],
     [withFruit.length > 0, `Аккаунтов со входом и фруктом: ${withFruit.length}` + (accs.length > withCookie.length ? `, без входа: ${accs.length - withCookie.length} (нажми «Войти» в «Аккаунты и склад»)` : "")],
-    [true, "Автозапуск скрипта в Saiko настроен (вкладка «Аккаунты и склад» → «Полный автоматизм»)"],
+    [!!S.settings.saiko_dir, "Saiko подключён: скрипт сам запускается в игре", "Saiko не подключён: нажми «Подключить Saiko» во вкладке «Аккаунты и склад»"],
   ];
   $("#autoReady").innerHTML = checks.map(([ok, t, bad]) => `<div class="row" style="margin:3px 0"><span class="dot ${ok ? "ok" : "bad"}"></span><span>${esc(ok || !bad ? t : bad)}</span></div>`).join("")
     + (on ? `<p class="faint" style="margin-top:8px">Включена. ${S.settings.launch_mode === "always" ? "Все аккаунты держатся в игре." : "Аккаунты запускаются под заказ и закрываются после выдачи."}</p>` : "");
@@ -648,6 +650,7 @@ function renderAutoreplies() {
 function render() {
   renderSide(); renderDash(); renderOrders(); renderAccounts(); renderRules(); renderLots(); renderAutoreplies();
   $("#loaderLine").textContent = `loadstring(game:HttpGet("${S.server_url}/script.lua"))()`;
+  if (!$("#saikoState").textContent.startsWith("Файл")) $("#saikoState").textContent = S.settings.saiko_dir ? "Saiko подключён: " + S.settings.saiko_dir : "Saiko ещё не подключён.";
   $("#autoexecLine").textContent = S.autoexec; $("#notWin").style.display = S.is_windows ? "none" : "";
   $("#fruitList").innerHTML = S.fruit_names.map((f) => `<option value="${esc(f)}">`).join("");
   for (const [k, id] of [["playerok", "#pokState"], ["funpay", "#fpState"]]) { const s = platState(k); $(id).innerHTML = `<span class="dot ${s.dot}"></span>${esc(s.text)}`; }
@@ -746,6 +749,15 @@ $("#orderSearch").addEventListener("input", renderOrders);
 $("#platFilter").addEventListener("change", renderOrders);
 $("#toggleManual").onclick = () => { const c = $("#manualCard"); c.style.display = c.style.display === "none" ? "" : "none"; };
 $("#copyAutoexec").onclick = async () => { try { await navigator.clipboard.writeText(S.autoexec); toast("Скопировано. Вставь в автозапуск Saiko."); } catch { prompt("Автозапуск Saiko", S.autoexec); } };
+$("#saikoInstall").onclick = async () => {
+  $("#saikoInstall").disabled = true;
+  try {
+    const r = await api("POST", "/api/saiko/install", { path: $("#saikoDir").value });
+    toast("Готово: скрипт лежит в автозапуске Saiko. Аккаунты будут подключаться сами.");
+    $("#saikoState").textContent = "Файл: " + r.file;
+    S = await api("GET", "/api/state"); render();
+  } finally { $("#saikoInstall").disabled = false; }
+};
 $("#copyLoader").onclick = async () => { try { await navigator.clipboard.writeText($("#loaderLine").textContent); toast("Скопировано"); } catch {} };
 
 $("#accAdd").onclick = async () => {

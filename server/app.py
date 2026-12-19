@@ -12,7 +12,7 @@ import time
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 import fruits
@@ -144,6 +144,37 @@ def _server_url() -> str:
     return f"http://{'127.0.0.1' if HOST in ('0.0.0.0', '') else HOST}:{PORT}"
 
 
+def autoexec_snippet() -> str:
+    return ("getgenv().AUTOGIVE = { url = \"%s\", farm = \"%s\" }\n"
+            "loadstring(game:HttpGet(\"%s/script.lua\"))()") % (_server_url(), S.get_setting("farm_key"), _server_url())
+
+
+class SaikoIn(BaseModel):
+    path: str = ""
+
+
+@app.get("/api/saiko/find", dependencies=[Depends(panel_auth)])
+def saiko_find():
+    return {"dirs": launcher.find_saiko_dirs() if launcher.IS_WIN else []}
+
+
+@app.post("/api/saiko/install", dependencies=[Depends(panel_auth)])
+def saiko_install(body: SaikoIn):
+    """Кладёт скрипт автовыдачи в автозапуск Saiko: аккаунты подключаются сами, без ключей и вставки скрипта."""
+    path = body.path.strip().strip('"') or S.get_setting("saiko_dir")
+    if not path:
+        found = launcher.find_saiko_dirs()
+        if not found:
+            raise HTTPException(400, "Не нашёл папку Saiko. Укажи её вручную (папка, где лежит Saiko.exe)")
+        path = found[0]
+    try:
+        file = launcher.install_autoexec(path, autoexec_snippet())
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не получилось записать в автозапуск: {e}")
+    S.set_setting("saiko_dir", path)
+    return {"ok": True, "file": file}
+
+
 @app.get("/api/state", dependencies=[Depends(panel_auth)])
 def state():
     settings = S.all_settings()
@@ -172,8 +203,7 @@ def state():
         "history": [_public_order(o) for o in S.rows(
             f"SELECT * FROM orders WHERE status NOT IN ({','.join('?' * len(S.ACTIVE))}) ORDER BY id DESC LIMIT 200", S.ACTIVE)],
         "fruit_names": sorted(fruits.FRUITS),
-        "autoexec": ("getgenv().AUTOGIVE = { url = \"%s\", farm = \"%s\" }\n"
-                     "loadstring(game:HttpGet(\"%s/script.lua\"))()") % (_server_url(), S.get_setting("farm_key"), _server_url()),
+        "autoexec": autoexec_snippet(),
         "is_windows": launcher.IS_WIN,
     }
 
@@ -560,7 +590,11 @@ def agent_whoami(farm: str, user: str):
         raise HTTPException(403, "Неверный ключ фермы")
     acc = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (user.strip(),))
     if not acc:
-        raise HTTPException(404, f"Аккаунта {user} нет в панели")
+        if S.get_setting("auto_register") != "1" or not fruits.NICK_RE.match(user.strip()):
+            raise HTTPException(404, f"Аккаунта {user} нет в панели")
+        acc_id = S.add_account(user.strip(), {})  # что лежит на аккаунте, скрипт пришлёт сам
+        log.info("Аккаунт %s подключился сам", user.strip())
+        acc = S.row("SELECT * FROM accounts WHERE id=?", (acc_id,))
     return {"key": acc["agent_key"], "account": acc["username"]}
 
 
@@ -589,10 +623,20 @@ def index():
 
 
 @app.get("/script.lua")
-def script_loader():
-    """Скрипт для executor'а прямо с этого сервера (последняя версия из папки проекта)."""
-    path = os.path.join(os.path.dirname(STATIC), "..", "auto_give_fruit.lua")
-    return FileResponse(os.path.abspath(path), media_type="text/plain; charset=utf-8")
+def script_loader(request: Request):
+    """Скрипт для executor'а прямо с этого сервера (последняя версия из папки проекта).
+    Если Roblox запущен на этом же компьютере, в скрипт сразу подставляются адрес сервера и ключ фермы:
+    аккаунт подключается к выдаче сам, без ключа и кнопок."""
+    path = os.path.abspath(os.path.join(os.path.dirname(STATIC), "..", "auto_give_fruit.lua"))
+    with open(path, encoding="utf-8") as f:
+        body = f.read()
+    host = request.client.host if request.client else ""
+    if host in ("127.0.0.1", "::1", "localhost") and S.get_setting("farm_key"):
+        head = ("do local g = (type(getgenv) == \"function\" and getgenv()) or _G\n"
+                "if type(g.AUTOGIVE) ~= \"table\" then g.AUTOGIVE = { url = %s, farm = %s } end end\n") % (
+                    json.dumps(_server_url()), json.dumps(S.get_setting("farm_key")))
+        body = head + body
+    return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
 
 
 def _maintenance_loop():
@@ -609,6 +653,7 @@ def main():
     S.seed_defaults()
     tg.start()
     launcher.start()
+    launcher.refresh_autoexec(autoexec_snippet())
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     playerok_bot.start()
     funpay_bot.start()
