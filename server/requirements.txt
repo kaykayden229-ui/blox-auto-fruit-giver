@@ -1,6 +1,8 @@
 fastapi>=0.115
 uvicorn>=0.30
 # Неофициальная библиотека Playerok, закреплена на проверенной версии (декабрь 2026)
+# tls_requests (зависимость PlayerokAPI) забывает указать tqdm
+tqdm>=4.60
 playerokapi @ https://github.com/alleexxeeyy/PlayerokAPI/archive/f8989cd2367c739b6f13ae2ca2dfa0b30f52caab.zip
 # Зависимости FunPayAPI (саму библиотеку сервер скачивает при первом включении FunPay, см. vendor.py)
 requests>=2.28

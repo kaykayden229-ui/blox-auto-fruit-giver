@@ -21,12 +21,12 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 echo Проверяю зависимости...
-".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt || (echo Не удалось установить зависимости. & pause & exit /b 1)
+call :pipinstall -r requirements.txt || (echo Не удалось установить зависимости: нет доступа к PyPI и зеркалам. Проверь интернет или включи VPN. & pause & exit /b 1)
 
-rem Проверяем, что библиотека Playerok действительно загружается; если нет, ставим её заново и показываем ошибку
+rem Проверяем, что библиотека Playerok действительно загружается
 ".venv\Scripts\python.exe" -c "import playerokapi.account" 2>nul || (
-  echo Библиотека PlayerokAPI не загрузилась, переустанавливаю...
-  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --force-reinstall --no-cache-dir -r requirements.txt
+  echo Библиотека PlayerokAPI не загрузилась, доустанавливаю...
+  call :pipinstall tqdm -r requirements.txt
   ".venv\Scripts\python.exe" -c "import playerokapi.account" || echo Playerok не заработает: пришли текст ошибки выше. FunPay и панель работают.
 )
 
@@ -35,3 +35,16 @@ echo Сервер автовыдачи запущен. Панель: http://127.
 echo Не закрывай это окно, пока нужна автовыдача.
 ".venv\Scripts\python.exe" app.py
 pause
+exit /b 0
+
+rem ---- pip: сначала обычный PyPI, если не отвечает - зеркала ----
+:pipinstall
+set PIPOPT=-q --disable-pip-version-check --timeout 30 --retries 2
+".venv\Scripts\python.exe" -m pip install %PIPOPT% %* && exit /b 0
+echo PyPI не отвечает, пробую зеркало Aliyun...
+".venv\Scripts\python.exe" -m pip install %PIPOPT% -i https://mirrors.aliyun.com/pypi/simple/ %* && exit /b 0
+echo Пробую зеркало Tsinghua...
+".venv\Scripts\python.exe" -m pip install %PIPOPT% -i https://pypi.tuna.tsinghua.edu.cn/simple %* && exit /b 0
+echo Пробую зеркало USTC...
+".venv\Scripts\python.exe" -m pip install %PIPOPT% -i https://mirrors.ustc.edu.cn/pypi/simple %* && exit /b 0
+exit /b 1
