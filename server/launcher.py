@@ -15,6 +15,7 @@ import random
 import re
 import subprocess
 import sys
+import queue
 import threading
 import time
 import urllib.error
@@ -247,48 +248,86 @@ def hold_singleton():
 
 
 # ---------------- вход через браузер ----------------
-def browser_login(acc_id: int, username: str, password: str = ""):
+# Входы идут строго по одному: одно окно браузера за раз, чтобы Roblox не ругался и человеку
+# было понятно, где решать капчу. Пароли живут только в этой очереди в памяти и после входа забываются.
+_login_queue: "queue.Queue[tuple[int, str, str]]" = queue.Queue()
+_login_worker_started = False
+_login_worker_lock = threading.Lock()
+
+
+def login_status(acc_id: int) -> str:
+    return _login_jobs.get(acc_id, "")
+
+
+def browser_login(acc_id: int, username: str, password: str = "") -> bool:
+    """Ставит аккаунт в очередь на вход. Возвращает False, если он уже в очереди."""
+    global _login_worker_started
+    st = _login_jobs.get(acc_id, "")
+    if st.startswith("в очереди") or st.startswith("открываю") or st.startswith("жду вход"):
+        return False
+    _login_jobs[acc_id] = "в очереди на вход"
+    _login_queue.put((acc_id, username, password))
+    with _login_worker_lock:
+        if not _login_worker_started:
+            _login_worker_started = True
+            threading.Thread(target=_login_worker, daemon=True, name="roblox-login").start()
+    return True
+
+
+def _login_worker():
+    while True:
+        acc_id, username, password = _login_queue.get()
+        try:
+            _do_login(acc_id, username, password)
+        finally:
+            password = ""  # noqa: F841  пароль больше не нужен
+            _login_queue.task_done()
+            time.sleep(3)
+
+
+def _do_login(acc_id: int, username: str, password: str):
     """Открывает окно Chrome со страницей входа Roblox. Логин и пароль подставляются, капчу и код
     подтверждения человек вводит сам. Пароль нигде не сохраняется, сохраняется только куки."""
-    def run():
-        _login_jobs[acc_id] = "открываю браузер"
-        drv = None
-        try:
-            from selenium import webdriver
-            from selenium.webdriver.common.by import By
+    _login_jobs[acc_id] = "открываю браузер"
+    drv = None
+    try:
+        from selenium import webdriver
+        from selenium.webdriver.common.by import By
 
-            opts = webdriver.ChromeOptions()
-            opts.add_argument("--incognito")
-            drv = webdriver.Chrome(options=opts)
-            drv.get("https://www.roblox.com/login")
-            time.sleep(3)
+        opts = webdriver.ChromeOptions()
+        opts.add_argument("--incognito")
+        drv = webdriver.Chrome(options=opts)
+        drv.get("https://www.roblox.com/login")
+        time.sleep(3)
+        try:
+            drv.find_element(By.ID, "login-username").send_keys(username)
+            if password:
+                drv.find_element(By.ID, "login-password").send_keys(password)
+                drv.find_element(By.ID, "login-button").click()
+        except Exception:  # noqa: BLE001
+            pass
+        _login_jobs[acc_id] = "жду вход: реши капчу или введи код в окне браузера"
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            c = drv.get_cookie(".ROBLOSECURITY")
+            if c and c.get("value"):
+                info = whoami(c["value"])
+                if info.get("name") and info["name"].lower() != username.lower():
+                    _login_jobs[acc_id] = f"ошибка: вошли в другой аккаунт ({info['name']}), куки не сохранены"
+                    return
+                set_cookie(acc_id, c["value"], info.get("id", ""))
+                _login_jobs[acc_id] = f"готово: вошёл как {info.get('name')}"
+                return
+            time.sleep(2)
+        _login_jobs[acc_id] = "не дождался входа за 5 минут"
+    except Exception as e:  # noqa: BLE001
+        _login_jobs[acc_id] = f"ошибка: {e}"
+    finally:
+        if drv is not None:
             try:
-                drv.find_element(By.ID, "login-username").send_keys(username)
-                if password:
-                    drv.find_element(By.ID, "login-password").send_keys(password)
-                    drv.find_element(By.ID, "login-button").click()
+                drv.quit()
             except Exception:  # noqa: BLE001
                 pass
-            _login_jobs[acc_id] = "жду вход: реши капчу или введи код в окне браузера"
-            deadline = time.time() + 300
-            while time.time() < deadline:
-                c = drv.get_cookie(".ROBLOSECURITY")
-                if c and c.get("value"):
-                    info = whoami(c["value"])
-                    set_cookie(acc_id, c["value"], info.get("id", ""))
-                    _login_jobs[acc_id] = f"готово: вошёл как {info.get('name')}"
-                    return
-                time.sleep(2)
-            _login_jobs[acc_id] = "не дождался входа за 5 минут"
-        except Exception as e:  # noqa: BLE001
-            _login_jobs[acc_id] = f"ошибка: {e}"
-        finally:
-            if drv is not None:
-                try:
-                    drv.quit()
-                except Exception:  # noqa: BLE001
-                    pass
-    threading.Thread(target=run, daemon=True).start()
 
 
 # ---------------- сторож ----------------

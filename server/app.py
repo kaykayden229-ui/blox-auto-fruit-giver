@@ -179,16 +179,29 @@ def state():
 
 
 class AccountsIn(BaseModel):
-    text: str  # строки вида "Ник" или "Ник: Dragon x2, Kitsune"
+    text: str  # строки вида "Ник", "Ник: Dragon x2, Kitsune", "Ник:Пароль" или "Ник:Пароль:Газ"
+    fruit: str = ""  # фрукт для строк, где фрукт не указан ("склад с 1 газом")
+    login: bool = True  # сразу войти в аккаунты с паролем через браузер
 
 
 @app.post("/api/accounts", dependencies=[Depends(panel_auth)])
 def add_accounts(body: AccountsIn):
     added, skipped, ignored = [], [], 0
+    default_fr: dict[str, int] = {}
+    if body.fruit.strip():
+        if not fruits.is_known(body.fruit):
+            raise HTTPException(400, f"Не знаю фрукт «{body.fruit}»")
+        default_fr = {fruits.canonical(body.fruit): 1}
+    logins: list[tuple[int, str, str]] = []
     for line in body.text.splitlines():
         if not line.strip():
             continue
         cookie = launcher.extract_cookie(line)
+        password = ""
+        lp = None if cookie else fruits.parse_login_line(line)
+        if lp:  # "Ник:Пароль[:Фрукт]" — пароль только для входа, в базу не попадает
+            nick, password, fr = lp
+            line = nick + (" " + ", ".join(f"{k} x{v}" for k, v in fr.items()) if fr else "")
         if cookie:
             line = line.replace(cookie, " ")
             if not fruits.parse_account_line(line)[0]:  # только куки без ника: узнаем ник у Roblox
@@ -201,23 +214,32 @@ def add_accounts(body: AccountsIn):
         if not nick:
             skipped.append(f"«{line.strip()[:30]}»: не похоже на ник Roblox")
             continue
-        ignored += len(unknown)  # пароли и прочее не сохраняем и не показываем
+        ignored += len(unknown)  # непонятные куски не сохраняем и не показываем
         ex = S.row("SELECT * FROM accounts WHERE lower(username)=lower(?)", (nick,))
         if ex:
             if fr:  # аккаунт уже есть: обновим, что на нём лежит
                 S.execute("UPDATE accounts SET fruits=? WHERE id=?", (json.dumps(fr, ensure_ascii=False), ex["id"]))
             if cookie:
                 launcher.set_cookie(ex["id"], cookie)
-            if fr or cookie:
+            if password and not ex.get("roblox_cookie"):
+                logins.append((ex["id"], ex["username"], password))
+            if fr or cookie or password:
                 added.append(f"{nick} (обновлён)")
             else:
                 skipped.append(f"{nick}: уже есть")
             continue
-        acc_id = S.add_account(nick, fr)
+        acc_id = S.add_account(nick, fr or dict(default_fr))
         if cookie:
             launcher.set_cookie(acc_id, cookie)
+        if password:
+            logins.append((acc_id, nick, password))
         added.append(nick + (" + куки" if cookie else ""))
-    return {"added": added, "skipped": skipped, "ignored": ignored}
+    queued = 0
+    if body.login:
+        for acc_id, nick, pw in logins:
+            queued += 1 if launcher.browser_login(acc_id, nick, pw) else 0
+    logins.clear()
+    return {"added": added, "skipped": skipped, "ignored": ignored, "logins_queued": queued}
 
 
 class AccountPatch(BaseModel):

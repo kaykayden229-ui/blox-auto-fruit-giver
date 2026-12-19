@@ -63,8 +63,12 @@ def _handle_event(acc, event):
         item = getattr(deal, "item", None)
         title = getattr(item, "name", "") or ""
         chat_id = event.chat.id if event.chat else (deal.chat.id if getattr(deal, "chat", None) else None)
+        game = getattr(item, "game", None)
+        cat = getattr(item, "category", None)
+        category = " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
+                                             getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
         logic.on_new_order(PLATFORM, deal.id, chat_id, getattr(buyer, "username", "") or "", title,
-                           lot_id=getattr(item, "id", None))
+                           lot_id=getattr(item, "id", None), category=category)
     elif t is EventTypes.NEW_MESSAGE:
         msg = event.message
         if not msg or not msg.text or not msg.user or msg.user.id == acc.id:

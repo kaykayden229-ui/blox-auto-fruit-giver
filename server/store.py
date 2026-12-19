@@ -53,6 +53,7 @@ DEFAULT_SETTINGS = {
     "launch_only_with_fruit": "1",
     "autoreply_cooldown": "300",
     "agent_offline_after": "60",
+    "category_filter": "Blox Fruits",   # заказы и товары только из этого раздела площадки (пусто = все)
     "join_mode": "ask",          # ask | to_bot | to_buyer
     "join_mode_default": "to_bot",
     "msg_ask_mode": (

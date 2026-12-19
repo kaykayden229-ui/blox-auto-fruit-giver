@@ -7,7 +7,9 @@ Playerok: проданный товар сам уходит в «Проданн�
 FunPay: у лота есть переключатель «активен». Бот выключает лот, когда свободных фруктов 0,
 и включает обратно только те лоты, которые выключил сам.
 """
+import json
 import logging
+import re
 import threading
 
 import fruits
@@ -35,17 +37,28 @@ def _event(platform: str, text: str):
 
 
 # ---------------- Playerok ----------------
+def remember_playerok_section(*_args, **_kw):
+    """Оставлено для совместимости: раздел теперь проверяется по каждому товару."""
+
+
+def _item_category(it) -> str:
+    game = getattr(it, "game", None)
+    cat = getattr(it, "category", None)
+    return " ".join(str(x) for x in [getattr(game, "name", ""), getattr(game, "slug", ""),
+                                     getattr(cat, "name", ""), getattr(cat, "slug", "")] if x)
+
+
 def sync_playerok(acc):
     from playerokapi.enums import ItemStatuses
 
     rules = logic.rules()
     avail = S.available()
-
     def fetch(statuses, pages=5):
         out, cursor = [], None
         for _ in range(pages):
             page = acc.get_my_items(statuses=statuses, count=24, after_cursor=cursor)
-            out.extend(page.items)
+            # только товары из раздела Blox Fruits, остальные не трогаем
+            out.extend(it for it in page.items if logic.section_ok(_item_category(it), it.name or ""))
             if not page.page_info or not page.page_info.has_next_page:
                 break
             cursor = page.page_info.end_cursor
@@ -97,6 +110,9 @@ def sync_funpay(acc):
     active_ids = set()
     for lot in profile.get_lots():
         title = lot.description or ""
+        sub = getattr(lot, "subcategory", None)
+        if not logic.section_ok(getattr(sub, "fullname", "") if sub else "", title):
+            continue  # лот из другого раздела (не Blox Fruits): не трогаем
         f = fruits.detect(title, rules)
         if f and avail.get(f, 0) <= 0:
             fields = acc.get_lot_fields(lot.id)

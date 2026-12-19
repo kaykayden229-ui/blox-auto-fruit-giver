@@ -168,9 +168,11 @@
       <div class="grid2e">
         <div class="card">
           <h2>Добавить аккаунты</h2>
-          <p class="muted" style="margin-top:-6px">Одна строка = один аккаунт и что на нём лежит. Можно по-русски. Для автозапуска добавь в конец строки куки <code>_|WARNING:…</code> (или вставь одни куки: ник определится сам). Пароли сюда не вставляй: для входа по паролю есть кнопка «Войти».</p>
-          <textarea id="accText" placeholder="Seller_01 Тигр&#10;Seller_02 Газ&#10;Seller_03 - Dragon&#10;Seller_04: Kitsune"></textarea>
-          <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
+          <p class="muted" style="margin-top:-6px">Выбери фрукт, вставь аккаунты по одному в строке <code>Ник:Пароль</code> и нажми «Добавить». Бот по очереди откроет браузер и войдёт в каждый аккаунт. Если появится капча или код, реши его в открывшемся окне. Пароли не сохраняются: после входа остаётся только зашифрованный вход (куки).</p>
+          <div class="row" style="margin-bottom:8px"><span class="muted">Фрукт на этих аккаунтах</span><input id="accFruit" placeholder="Газ, Тигр, Dragon…" list="fruitList" style="width:180px"></div>
+          <textarea id="accText" placeholder="Gas_Seller01:пароль1&#10;Gas_Seller02:пароль2&#10;Seller_03:пароль3:Тигр&#10;Seller_04 Kitsune"></textarea>
+          <label class="check"><input type="checkbox" id="accLogin" checked> Сразу войти в аккаунты с паролем через браузер</label>
+          <div class="row" style="margin-top:10px"><button class="btn primary" id="accAdd">Добавить</button><span class="faint">Фрукт в конце строки важнее выбранного. Можно и без пароля (<code>Ник Тигр</code>) или с куки <code>_|WARNING:…</code>. Если аккаунт уже есть, обновится то, что на нём лежит.</span></div>
         </div>
         <div class="card">
           <h2>Как подключить аккаунт к игре</h2>
@@ -315,6 +317,9 @@
         </select>
         <p class="faint">Чтобы бот мог зайти к покупателю, у аккаунтов должны быть куки (вкладка «Аккаунты и склад»), а у покупателя открыты приглашения. Если зайти не вышло за 3 минуты, бот пришлёт покупателю ссылку на свой сервер. Если покупатель не ответил за 10 минут, выбирается вариант:</p>
         <select id="s_join_mode_default"><option value="to_bot">покупатель заходит к боту</option><option value="to_buyer">бот заходит к покупателю</option></select>
+        <label class="f">Раздел площадки, с которым работает бот</label>
+        <input id="s_category_filter" style="width:220px" placeholder="Blox Fruits">
+        <p class="faint">Заказы и товары из других разделов (другие игры) бот не трогает. Оставь пустым, чтобы брать всё.</p>
         <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
         <label class="f">Через сколько секунд без связи аккаунт считается отключённым</label>
         <input id="s_agent_offline_after" style="width:120px">
@@ -374,7 +379,7 @@ const ORDER_FILTERS = [["attention", "Требуют внимания"], ["activ
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
   "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit"];
-const TEXTS = ["launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
+const TEXTS = ["category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -703,11 +708,12 @@ $("#copyAutoexec").onclick = async () => { try { await navigator.clipboard.write
 $("#copyLoader").onclick = async () => { try { await navigator.clipboard.writeText($("#loaderLine").textContent); toast("Скопировано"); } catch {} };
 
 $("#accAdd").onclick = async () => {
-  const r = await api("POST", "/api/accounts", { text: $("#accText").value });
+  const r = await api("POST", "/api/accounts", { text: $("#accText").value, fruit: $("#accFruit").value.trim(), login: $("#accLogin").checked });
   const parts = [];
   if (r.added.length) parts.push("Добавлено: " + r.added.join(", "));
   if (r.skipped.length) parts.push("Пропущено: " + r.skipped.join("; "));
-  if (r.ignored) parts.push(`Лишнее в строках (пароли и т.п.) не сохранено: ${r.ignored}`);
+  if (r.ignored) parts.push(`Непонятное в строках не сохранено: ${r.ignored}`);
+  if (r.logins_queued) parts.push(`Вход по очереди: ${r.logins_queued} акк. Следи за окнами браузера`);
   toast(parts.join(". ") || "Ничего не добавлено");
   if (r.added.length) $("#accText").value = ""; load();
 };

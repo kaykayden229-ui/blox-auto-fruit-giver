@@ -148,3 +148,54 @@ def parse_account_line(line: str) -> tuple[str | None, dict[str, int], list[str]
             else:
                 unknown.append(w)
     return nick, found, unknown
+
+
+def _only_fruits(text: str) -> dict[str, int] | None:
+    """Если текст целиком состоит из фруктов ("Gas", "Тигр x2, Газ") — вернёт их, иначе None."""
+    _, fr, unknown = parse_account_line("X_X " + text)
+    return fr if fr and not unknown else None
+
+
+def parse_login_line(line: str) -> tuple[str, str, dict[str, int]] | None:
+    """'Ник:Пароль' или 'Ник:Пароль:Фрукт' -> (ник, пароль, {фрукт: кол-во}).
+    Возвращает None, если строка не в этом формате (например 'Ник: Tiger, Gas')."""
+    line = line.strip().lstrip("@")
+    sep = "\t" if "\t" in line else ":"
+    if sep not in line:
+        return None
+    parts = line.split(sep)
+    nick = parts[0].strip()
+    if not NICK_RE.match(nick):
+        return None
+    rest = parts[1:]
+    if _only_fruits(sep.join(rest)) is not None:
+        return None  # это старый формат "Ник: фрукты"
+    fr: dict[str, int] = {}
+    if len(rest) >= 2:
+        last = _only_fruits(rest[-1])
+        if last is not None:
+            fr, rest = last, rest[:-1]
+    pw = sep.join(rest).strip()
+    if not pw:
+        return None
+    return nick, pw, fr
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"[^0-9a-zа-яё]+", "", (t or "").lower())
+
+
+def in_category(wanted: str, *texts: str | None) -> bool | None:
+    """Относится ли товар к нужному разделу (например «Blox Fruits»).
+    None — данных о разделе нет. Пустой wanted — фильтр выключен (True)."""
+    w = _norm(wanted)
+    if not w:
+        return True
+    joined = _norm(" ".join(t for t in texts if t))
+    if not joined:
+        return None
+    if w in joined:
+        return True
+    if w == "bloxfruits":  # частые написания по-русски и слитно
+        return any(a in joined for a in ("блоксфрутс", "блоксфрут", "bloxfruit", "блоксфрукт"))
+    return False

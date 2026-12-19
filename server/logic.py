@@ -33,8 +33,28 @@ def rules() -> list[tuple[str, str]]:
 
 
 # ---------- события площадки ----------
+def section_ok(category: str | None, item_title: str = "") -> bool:
+    """Товар из нужного раздела площадки (по умолчанию Blox Fruits)?"""
+    wanted = S.get_setting("category_filter")
+    ok = fruits.in_category(wanted, category)
+    if ok is False and "roblox" in (category or "").lower() and "bloxfruits" in fruits._norm(wanted):
+        rest = re.sub(r"roblox", "", fruits._norm(category), flags=re.I)
+        if not re.search(r"[a-z]", rest):
+            ok = None  # раздел общий («Roblox», «Предметы»): игру уточним по названию товара
+    if ok is None:
+        # Площадка не сказала раздел. Не теряем заказ: если в названии другая игра, пропустим,
+        # а если там просто фрукт — берём (по фрукту всё равно видно, что это Blox Fruits).
+        ok = fruits.in_category(wanted, item_title) or bool(fruits.detect(item_title, rules()))
+    return bool(ok)
+
+
 def on_new_order(platform: str, external_id: str, chat_id: str, buyer: str, item_title: str, amount: int = 1,
-                 lot_id: str | None = None) -> int | None:
+                 lot_id: str | None = None, category: str | None = None) -> int | None:
+    wanted = S.get_setting("category_filter")
+    ok = section_ok(category, item_title)
+    if not ok:
+        log.info("Заказ %s %s не из раздела «%s» (%s), пропускаю", platform, external_id, wanted, category or item_title)
+        return None
     fruit = fruits.detect(item_title, rules())
     oid = S.create_order(platform, external_id, chat_id, buyer, item_title, fruit, None, S.AWAITING_NICK)
     if not oid:

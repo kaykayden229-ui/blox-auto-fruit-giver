@@ -33,8 +33,11 @@ def _handle_event(acc, event):
         o = event.order
         if o.buyer_id == acc.id or (o.buyer_username and o.buyer_username == acc.username):
             return  # наша покупка, а не продажа
-        title = " ".join(x for x in [o.description, getattr(o, "subcategory_name", "")] if x)
-        logic.on_new_order(PLATFORM, o.id, str(o.chat_id), o.buyer_username or "", title, getattr(o, "amount", 1) or 1)
+        title = o.description or ""
+        sub = getattr(o, "subcategory", None)
+        category = " ".join(x for x in [getattr(o, "subcategory_name", "") or "", getattr(sub, "fullname", "") if sub else ""] if x)
+        logic.on_new_order(PLATFORM, o.id, str(o.chat_id), o.buyer_username or "", title, getattr(o, "amount", 1) or 1,
+                           category=category)
     elif t is EventTypes.NEW_MESSAGE:
         m = event.message
         if not m.text or m.by_bot or not m.author_id or m.author_id == acc.id:
