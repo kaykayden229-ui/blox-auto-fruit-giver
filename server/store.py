@@ -59,6 +59,7 @@ DEFAULT_SETTINGS = {
     "idle_close": "300",         # on_demand: закрывать игру, если аккаунт без дела столько секунд
     "autoreply_cooldown": "300",
     "agent_offline_after": "60",
+    "saiko_roblox": "",  # путь к RobloxPlayerBeta.exe от Saiko; пусто = найти в %LOCALAPPDATA%\\Saiko\\Roblox
     "roblox_proxy": "",  # http://127.0.0.1:порт — если Roblox открывается только через VPN/прокси
     "category_filter": "Blox Fruits",   # заказы и товары только из этого раздела площадки (пусто = все)
     "join_mode": "ask",          # ask | to_bot | to_buyer

@@ -346,6 +346,9 @@
         <input id="s_category_filter" style="width:220px" placeholder="Blox Fruits">
         <p class="faint">Заказы и товары из других разделов (другие игры) бот не трогает. Оставь пустым, чтобы брать всё.</p>
         <label class="check"><input type="checkbox" id="s_check_nick_roblox"> Проверять, что ник покупателя существует в Roblox</label>
+        <label class="f">Roblox от Saiko (RobloxPlayerBeta.exe)</label>
+        <input id="s_saiko_roblox" style="width:420px" placeholder="найдётся сам в %LOCALAPPDATA%\Saiko\Roblox">
+        <p class="faint">Бот запускает аккаунты именно этим Roblox, чтобы Saiko в него внедрился. Обычный Roblox не используется. Впиши путь, только если панель не нашла его сама.</p>
         <label class="f">Прокси для запросов к Roblox</label>
         <input id="s_roblox_proxy" style="width:260px" placeholder="http://127.0.0.1:10809">
         <p class="faint">Roblox заблокирован в РФ. Если запросы к Roblox не проходят (ошибка 403 или нет связи), включи VPN на весь компьютер или укажи здесь локальный HTTP-прокси твоего VPN-клиента (в v2rayN/Hiddify/Nekoray он обычно на 127.0.0.1:10809 или :2080).</p>
@@ -409,7 +412,7 @@ const ORDER_FILTERS = [["attention", "Требуют внимания"], ["activ
 const ACC_FILTERS = [["all", "Все"], ["online", "В сети"], ["full", "С фруктом"], ["empty", "Пустые"]];
 const CHECKS = ["playerok_enabled", "playerok_mark_sent", "check_nick_roblox", "funpay_enabled", "autohide_enabled",
   "autoreply_enabled", "tg_on_new", "tg_on_done", "tg_on_problem", "tg_on_stock", "autolaunch_enabled", "launch_only_with_fruit", "auto_register", "offer_enabled", "offer_eat", "old_orders_enabled"];
-const TEXTS = ["start_command", "offer_ratio", "launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
+const TEXTS = ["saiko_roblox", "start_command", "offer_ratio", "launch_mode", "idle_close", "roblox_proxy", "category_filter", "launch_place_id", "launch_gap", "restart_after", "join_mode", "join_mode_default"];
 let S = null, orderFilter = "active", accFilter = "all", known = null;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

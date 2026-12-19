@@ -2,7 +2,7 @@
 
 Как это работает:
   1. По куки .ROBLOSECURITY берём одноразовый билет входа у Roblox.
-  2. Открываем ссылку roblox-player:… с этим билетом и нужным местом (Blox Fruits или приватный сервер).
+  2. Открываем Roblox от Saiko (RobloxPlayerBeta.exe) со ссылкой roblox-player:… с этим билетом и нужным местом (Blox Fruits или приватный сервер).
   3. Чтобы окон Roblox могло быть несколько, сервер держит «одиночный» мьютекс Roblox
      (так делают Bloxstrap и Roblox Account Manager). Roblox, открытый ДО сервера, это ломает.
   4. Скрипт в игре запускается автозапуском Saiko и сам включает автовыдачу.
@@ -179,6 +179,55 @@ def launch_uri(ticket: str, place_id: str, link_code: str | None = None) -> str:
             + "+robloxLocale:ru_ru+gameLocale:ru_ru+channel:")
 
 
+def saiko_roblox_exe() -> str:
+    """RobloxPlayerBeta.exe от Saiko. Обычный Roblox Saiko не видит, поэтому запускаем именно этот."""
+    custom = (S.get_setting("saiko_roblox") or "").strip().strip('"')
+    if custom:
+        if os.path.isdir(custom):
+            custom = os.path.join(custom, "RobloxPlayerBeta.exe")
+        if os.path.isfile(custom):
+            return custom
+        log.warning("В настройках указан Roblox от Saiko, но файла нет: %s", custom)
+    roots = []
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        roots.append(os.path.join(local, "Saiko", "Roblox"))
+        roots.append(os.path.join(local, "Saiko"))
+    for d in find_saiko_dirs():
+        roots += [os.path.join(d, "Roblox"), d]
+    best = ("", 0.0)
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.rstrip("\\/").count(os.sep)
+        for dirpath, dirnames, files in os.walk(root):
+            if dirpath.count(os.sep) - base_depth >= 3:
+                dirnames[:] = []
+            for n in files:
+                if n.lower() == "robloxplayerbeta.exe":
+                    p = os.path.join(dirpath, n)
+                    try:
+                        mt = os.path.getmtime(p)
+                    except OSError:
+                        continue
+                    if mt > best[1]:
+                        best = (p, mt)
+        if best[0]:
+            break
+    return best[0]
+
+
+def open_roblox(uri: str):
+    """Открывает игру в Roblox от Saiko. Если его нет, ругаемся, а не открываем обычный Roblox."""
+    exe = saiko_roblox_exe()
+    if not exe:
+        raise RuntimeError("Не нашёл Roblox от Saiko (RobloxPlayerBeta.exe в %LOCALAPPDATA%\\Saiko\\Roblox). "
+                           "Открой Saiko один раз, чтобы он скачал свой Roblox, или впиши путь в Настройках")
+    log.info("Открываю Roblox от Saiko: %s", exe)
+    subprocess.Popen([exe, uri], cwd=os.path.dirname(exe), close_fds=True,  # noqa: S603
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+
+
 def _roblox_pids() -> set[int]:
     try:
         import psutil
@@ -243,7 +292,7 @@ def launch(acc_id: int) -> str:
             raise RuntimeError("Roblox ограничил частоту входов, подожду 90 c") from None
         place = re.sub(r"\D", "", S.get_setting("launch_place_id") or "") or "2753915549"
         before = _roblox_pids()
-        os.startfile(launch_uri(ticket, place, _private_code(acc.get("join_link") or "")))  # noqa: S606
+        open_roblox(launch_uri(ticket, place, _private_code(acc.get("join_link") or "")))
         _last_launch = time.time()
         procs[acc_id] = {"pid": None, "launched_at": _last_launch, "status": "запускается", "error": ""}
     # ждём, какой процесс появится
@@ -697,8 +746,8 @@ def launch_hint(acc: dict) -> str:
         return ("Roblox открыт, но скрипт не подключился: Saiko не внедрился в игру или нет автозапуска. "
                 "Проверь, что Saiko открыт и в нём включено «Внедряться автоматически», "
                 "и что в папке autoexec рядом с saiko.exe есть autogive.lua (кнопка «Подключить Saiko» кладёт его)")
-    return ("Roblox закрылся после запуска: аккаунт мог не пустить в игру (модерация/бан, ошибка Roblox). "
-            "Нажми «Запустить» и посмотри, что пишет Roblox")
+    return ("Roblox закрылся сразу после запуска. Нажми «Запустить» и посмотри, что пишет Roblox. "
+            "Если открывается обычный Roblox, а не «Roblox от Saiko», впиши путь к нему в Настройках")
 
 
 def status(acc: dict) -> dict:
