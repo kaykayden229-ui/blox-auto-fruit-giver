@@ -510,6 +510,14 @@ def _tick_on_demand(accs: list[dict], restart_after: float):
         need[wanted] -= 1
         _try_launch(acc, f"заказ на {wanted}")
         procs[acc["id"]]["busy_at"] = time.time()
+    for acc in accs:
+        h = launch_hint(acc)
+        if h:
+            info = procs.get(acc["id"]) or {}
+            if not info.get("hint_sent"):
+                procs[acc["id"]] = {**info, "hint_sent": True}
+                log.warning("%s: %s", acc["username"], h)
+                tg.notify("problem", f"⚠️ {acc['username']}: {h}", dedupe_key=f"hint:{acc['id']}", dedupe_sec=3600)
     # без дела — закрываем окно, которое мы сами открыли
     for acc in accs:
         info = procs.get(acc["id"]) or {}
@@ -541,6 +549,21 @@ def start():
     threading.Thread(target=watchdog, daemon=True, name="launcher").start()
 
 
+def launch_hint(acc: dict) -> str:
+    """Почему запущенный аккаунт так и не вышел на связь (подсказка в панели)."""
+    info = procs.get(acc["id"]) or {}
+    started = info.get("launched_at") or 0
+    if not started or info.get("status") in ("ошибка", "закрыт", "закрыт (нет заказов)"):
+        return ""
+    if (acc.get("last_seen") or 0) >= started or time.time() - started < 90:
+        return ""
+    if pid_alive(info.get("pid")):
+        return ("Roblox открыт, но скрипт не подключился: Saiko не внедрился в игру или нет автозапуска. "
+                "Включи в Saiko auto attach и нажми «Подключить Saiko»")
+    return ("Roblox закрылся после запуска: аккаунт мог не пустить в игру (модерация/бан, ошибка Roblox). "
+            "Нажми «Запустить» и посмотри, что пишет Roblox")
+
+
 def status(acc: dict) -> dict:
     info = procs.get(acc["id"]) or {}
     return {
@@ -549,4 +572,5 @@ def status(acc: dict) -> dict:
         "error": info.get("error", ""),
         "pid": info.get("pid") if pid_alive(info.get("pid")) else None,
         "login": _login_jobs.get(acc["id"], ""),
+        "hint": launch_hint(acc),
     }
